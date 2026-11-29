@@ -11,17 +11,9 @@
  */
 
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: https://mrakibulislam.com');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
 header('X-Content-Type-Options: nosniff');
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit;
-}
-
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'OPTIONS') {
     http_response_code(405);
     echo json_encode(['success' => false, 'error' => 'Method not allowed']);
     exit;
@@ -29,25 +21,31 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 session_start();
 
-// Load config
+require(__DIR__ . '/../lib/Config.php');
+require(__DIR__ . '/../lib/Cors.php');
+require(__DIR__ . '/../lib/RateLimiter.php');
+require(__DIR__ . '/../lib/AuditLog.php');
+
+// Load config via the single shared loader (backend/lib/Config.php).
 try {
-    $config = require(__DIR__ . '/../../../config/secrets.php');
-} catch (Exception $e) {
+    $config = Config::load();
+} catch (Config_Exception $e) {
+    error_log("voice-token.php config error: " . $e->getMessage());
     http_response_code(500);
     echo json_encode(['success' => false, 'error' => 'Service not configured']);
     exit;
 }
 
-// Check if voice is enabled
+Cors::handle($config);
+
+// TEXT-ONLY MVP: voice stays disabled. This check runs before anything
+// voice-related (rate limiting, OpenAI Realtime call) so a disabled
+// config fully prevents any voice-token issuance or Realtime API spend.
 if (!($config['voice']['enabled'] ?? false)) {
     http_response_code(403);
     echo json_encode(['success' => false, 'error' => 'Voice is not available']);
     exit;
 }
-
-// Load libraries
-require(__DIR__ . '/../lib/RateLimiter.php');
-require(__DIR__ . '/../lib/AuditLog.php');
 
 // Input
 $raw = file_get_contents('php://input');

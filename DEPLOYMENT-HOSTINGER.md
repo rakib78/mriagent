@@ -1,339 +1,421 @@
-# Deployment Guide: Hostinger Shared Hosting
+# Deployment Guide: Hostinger Staging (staging.mrakibulislam.com)
 
-This guide documents exact directory structure and paths for deploying the AI Consultant MVP to Hostinger.
+**This is the one authoritative deployment guide for this repository.**
+`DEPLOYMENT.md` is superseded and points here. This guide targets the
+staging environment specifically — it does not cover integrating the
+widget into the live `mri/index.html`, which is a separate, later,
+owner-approved task.
 
-## Target Environment
+- **Staging domain:** `https://staging.mrakibulislam.com`
+- **Staging document root:** `/public_html/staging`
+- **PHP:** 8.3.37 (confirmed on the target Hostinger account)
+- **Required extensions (confirmed present):** cURL, JSON, PDO, PDO MySQL, MySQLi, OpenSSL, mbstring
+- **MySQL:** available via Hostinger
+- **Mode:** text-only MVP — voice stays disabled (`config['voice']['enabled'] = false`)
 
-- **Host:** Hostinger (or similar shared hosting)
-- **Document root:** `public_html/`
-- **PHP version:** 7.4+ (with mysqli, json extensions)
-- **MySQL:** Available (5.7+ recommended)
-- **TLS/SSL:** Required (mrakibulislam.com with valid cert)
+## 1. Final deployment structure
 
-## Directory Structure
+Upload exactly this, preserving structure, into `/public_html/staging/`:
 
+```text
+public_html/staging/
+└── ai-consultant/
+    ├── widget.js
+    ├── widget.css
+    ├── widget-voice.js          (dormant — not referenced by widget.js; left in place, not deleted)
+    ├── widget-voice.css         (dormant, same reason)
+    └── api/
+        ├── chat.php             → POST https://staging.mrakibulislam.com/ai-consultant/api/chat.php
+        ├── capture-lead.php     → POST https://staging.mrakibulislam.com/ai-consultant/api/capture-lead.php
+        ├── health.php           → GET  https://staging.mrakibulislam.com/ai-consultant/api/health.php
+        ├── voice-token.php      (dormant — returns 403 while voice.enabled=false)
+        ├── lib/
+        │   ├── Config.php              (NEW — single config loader, all endpoints use this)
+        │   ├── Cors.php                (NEW — single CORS allowlist handler, all endpoints use this)
+        │   ├── OpenAIClient.php
+        │   ├── ConversationManager.php
+        │   ├── KnowledgeLoader.php
+        │   ├── LeadStore.php
+        │   ├── EmailNotifier.php
+        │   ├── RateLimiter.php
+        │   └── AuditLog.php
+        └── config/
+            └── config-path.php         (NOT a secret — a path string; see section 3)
 ```
-public_html/
-├── index.html                          (Rakib's main website - unchanged)
-├── ai-consultant/                      (Widget code - new)
-│   ├── widget.js                       (Widget script)
-│   ├── widget.css                      (Widget styles)
-│   ├── widget-voice.js                 (Optional, voice code - disabled for MVP)
-│   └── api/                            (Backend API endpoints)
-│       ├── chat.php                    (POST /ai-consultant/api/chat.php)
-│       ├── capture-lead.php            (POST /ai-consultant/api/capture-lead.php)
-│       ├── health.php                  (GET /ai-consultant/api/health.php)
-│       └── lib/                        (Shared libraries)
-│           ├── OpenAIClient.php
-│           ├── RateLimiter.php
-│           ├── ConversationManager.php (NEW: handles conversation history)
-│           ├── KnowledgeLoader.php     (loads facts.json + system-instructions.md)
-│           ├── LeadStore.php
-│           ├── EmailNotifier.php
-│           └── AuditLog.php
-├── ai-consultant/migrations/           (Database schema)
-│   └── 001-schema.sql                  (Run once at deploy)
-└── ai-consultant/knowledge/            (Knowledge files)
-    ├── facts.json                      (Grounded facts - Rakibul's services)
-    └── system-instructions.md          (Additional AI behavior guidelines)
 
-```
+`knowledge/` (facts.json, system-instructions.md) and `migrations/`
+(001-schema.sql) are not web-servable and don't need to be under
+`public_html` at all — see section 2 and 4. If you prefer to keep them
+alongside the code for simplicity, `ai-consultant/knowledge/` and
+`ai-consultant/migrations/` work too; `KnowledgeLoader.php` resolves its
+own path relative to itself either way (`__DIR__ . '/../../knowledge'`).
 
-**Note:** `backend/` in development → `ai-consultant/` on Hostinger (all code under public_html for simplicity on shared hosting)
+**Do not upload anything under `backend/api/config/secrets.php`-style
+paths from git** — there is no such tracked file; you create the real
+secrets file directly on the server (section 3).
 
-## Configuration
+**Do not touch** `/public_html/index.html` (production) or anything in
+the `rakib78/mri` repository as part of this deployment.
 
-**Config File Location:**
-- **Path:** `ai-consultant/api/config/secrets.php` (in Hostinger `public_html`)
-- **Permissions:** 600 (readable by PHP only, not web-accessible)
-- **Create this file** - it is NOT in version control for security
+## 2. PHP requirements
 
-### 1. Database Setup
+Already confirmed on the target account — no action needed:
+PHP 8.3.37, cURL, JSON, PDO, PDO MySQL, MySQLi, OpenSSL, mbstring,
+outbound HTTPS (verified against `api.openai.com`, got HTTP 401 for an
+invalid test key — connectivity is fine).
 
-Connect to MySQL via Hostinger panel and run:
+## 3. Configuration — single source of truth
+
+Every endpoint loads config through **`Config::load()`** (`backend/lib/Config.php`
+→ deployed as `ai-consultant/api/lib/Config.php`). This replaced four
+endpoints that had drifted onto two different, incompatible config paths
+(`chat.php`/`capture-lead.php` used one, `health.php`/`voice-token.php`
+used another) — see `DEPLOYMENT-AUDIT-ROUND3.md` for the full finding.
+
+**How resolution works**, in order:
+1. The `MRI_CONFIG_PATH` environment variable, if your PHP-FPM setup on
+   Hostinger supports setting one (check hPanel → Advanced → PHP
+   Configuration). Preferred if available — no tracked file to edit.
+2. Otherwise, the absolute path returned by `ai-consultant/api/config/config-path.php`.
+   **This file is not a secret** (it holds only a path string) and is
+   safe to commit/upload as-is from git — but you must edit its return
+   value once after upload to point at the real location on this server.
+
+**Required steps:**
+
+1. **Pick a location for the real secrets file, OUTSIDE `public_html`.**
+   Hostinger's account structure is typically:
+   ```text
+   /home/<ACCOUNT>/
+   ├── config/                              ← put secrets here, e.g.
+   │   └── mri-staging-secrets.php          ← /home/<ACCOUNT>/config/mri-staging-secrets.php
+   └── domains/mrakibulislam.com/public_html/
+       └── staging/ai-consultant/...
+   ```
+   Find `<ACCOUNT>` from Hostinger hPanel → Advanced → SSH Access (shows
+   your home directory), or from File Manager's path bar when you
+   navigate one level above `public_html`. **This value is specific to
+   your account — nothing in this repo guesses it.**
+
+2. **Create the real secrets file** at that path (via File Manager — it's
+   outside `public_html` so SFTP to the account root, not into the
+   staging folder). Copy the contents of `backend/config/example-secrets.php`
+   and fill in real values. Set permissions to `600`.
+
+3. **Edit `ai-consultant/api/config/config-path.php`** (after uploading
+   it) so its `return` statement points at the file from step 2:
+   ```php
+   return '/home/<ACCOUNT>/config/mri-staging-secrets.php';
+   ```
+
+4. **Required keys** (validated at startup by `Config::load()` — if any
+   are missing, every endpoint fails safely with a generic "Service not
+   configured" to the browser and a specific `error_log()` entry
+   server-side naming exactly which key is missing):
+   - `openai.api_key`, `openai.model`
+   - `mysql.host`, `mysql.port`, `mysql.database`, `mysql.username`, `mysql.password`
+   - `email.enabled`, `email.from`, `email.to`
+   - `rate_limit` (section present; specific limits optional, default to "no limit")
+   - `widget.enabled`
+   - `voice.enabled` — **must be `false`** for this text-only MVP
+   - `cors.allowed_origins` — must include `https://staging.mrakibulislam.com`
+
+5. **Staging email safety:** set `email.enabled = false` until you've
+   verified lead capture works end-to-end and `email.to` points at a
+   staging/test inbox you actually control — not a guessed or real
+   customer-facing address. While `false`, leads still save to MySQL;
+   only the `mail()` call is skipped. See `backend/api/capture-lead.php`.
+
+## 4. Database setup
+
+Use a **staging-only database**, separate from any production database.
+Do not insert real customer data into it.
 
 ```sql
--- Create database (or use existing)
-CREATE DATABASE IF NOT EXISTS mri_consultant;
-USE mri_consultant;
-
--- Run migrations/001-schema.sql
--- (Creates: leads, conversations, conversation_messages, audit_logs tables)
+CREATE DATABASE IF NOT EXISTS mri_staging;
+USE mri_staging;
+-- Paste the full contents of backend/migrations/001-schema.sql here
 ```
 
-Execute the full content of `migrations/001-schema.sql` to create all required tables.
+This creates `leads`, `conversations`, `conversation_messages`, and
+`audit_logs`. Verified in `DEPLOYMENT-AUDIT-ROUND3.md` that every column
+in this schema matches what `LeadStore.php`, `ConversationManager.php`,
+and `AuditLog.php` actually read/write — no drift found.
 
-### 2. Config File
+**Hostinger MySQL compatibility note:** `audit_logs.details` is a `JSON`
+column, which requires MySQL 5.7.8+. Hostinger's shared MySQL is
+typically 8.0+, so this should be fine — confirm your specific database's
+version in hPanel if the migration fails on that one column.
 
-**Location:** `ai-consultant/api/config/secrets.php` (**create this file - NOT in git**)
+## 5. File upload instructions (Hostinger File Manager — no SSH assumed)
 
-**Permissions:** Mode 600 (readable by PHP only, not by web browsers)
+1. In hPanel, open **File Manager**, navigate to `public_html/`.
+2. Create folder `staging` if it doesn't already exist (the staging
+   subdomain should already point here per your setup).
+3. Inside `staging/`, create `ai-consultant/` and upload the contents of
+   this repo's `ai-consultant/` folder into it (widget.js, widget.css,
+   widget-voice.js, widget-voice.css).
+4. Inside `ai-consultant/`, create `api/` and upload this repo's
+   `backend/api/*.php` files into it.
+5. Inside `api/`, create `lib/` and upload this repo's `backend/lib/*.php`
+   files into it.
+6. Inside `api/`, create `config/` and upload `backend/config/config-path.php`
+   (and optionally `example-secrets.php` for reference — never the real
+   secrets file, which doesn't exist in git).
+7. **Navigate ABOVE `public_html`** (to your account root) and create
+   `config/mri-staging-secrets.php` there directly in File Manager — do
+   not upload it from git, since it doesn't exist in git. Paste in the
+   filled-out contents of `example-secrets.php`.
+8. Edit `ai-consultant/api/config/config-path.php` to point at the file
+   from step 7 (see section 3, step 3).
+9. Create the staging MySQL database and run the migration (section 4).
 
-**Current Implementation:** Uses PHP's built-in `mail()` function (not SMTP)
-- Works on most shared hosting including Hostinger
-- Falls back to sendmail/postfix on the server
-- Configuration below is minimal - PHP mail() needs no SMTP config
+## 6. Permissions
 
-**Contents:**
+```text
+Files (widget.js, widget.css, *.php):     644
+Directories:                              755
+The real secrets file (outside webroot):  600
+config-path.php (inside webroot - no secret, 644 is fine):  644
+```
+
+## 7. Environment-specific API URL
+
+`widget.js`'s `apiBase` is a **relative** path (`/ai-consultant/api`) by
+design — it resolves against whatever domain actually serves the page, so
+the same file works unmodified on staging and (later) production, as
+long as `/ai-consultant/api/` exists at that same relative location on
+each domain's document root. No per-environment edit to `widget.js` is
+needed for a normal same-origin deployment.
+
+If you need to test the widget from a page on a *different* origin than
+the one serving the API (e.g., a bare local HTML file pointed at the
+staging API), set an override **before** loading `widget.js`:
+```html
+<script>window.MRI_WIDGET_CONFIG = { apiBase: 'https://staging.mrakibulislam.com/ai-consultant/api' };</script>
+<script defer src="https://staging.mrakibulislam.com/ai-consultant/widget.js"></script>
+```
+
+## 8. CORS settings
+
+All four endpoints (`chat.php`, `capture-lead.php`, `health.php`,
+`voice-token.php`) now go through one shared allowlist check
+(`backend/lib/Cors.php`) instead of each hardcoding the production
+origin. Set in your real secrets file:
 
 ```php
-<?php
-return [
-    'mysql' => [
-        'host' => 'localhost',           // Hostinger MySQL host
-        'port' => 3306,                  // Standard MySQL port
-        'database' => 'mri_consultant',  // Your database name (from Hostinger)
-        'username' => 'db_user',         // Your DB username
-        'password' => 'db_password',     // Your DB password (store securely)
+'cors' => [
+    'allowed_origins' => [
+        'https://staging.mrakibulislam.com',
+        // add 'https://mrakibulislam.com' only once you deliberately
+        // promote this config to a production secrets file — don't trust
+        // both origins from the same staging config by default.
     ],
-    'openai' => [
-        'api_key' => 'sk-...your-key...', // OpenAI API key (from openai.com)
-        'model' => 'gpt-4o-mini',
-        'max_tokens' => 500,
-        'temperature' => 0.7,
-    ],
-    'email' => [
-        // Using PHP mail() - Hostinger sendmail handles delivery
-        'from' => 'noreply@mrakibulislam.com',  // Your Hostinger email
-        'to' => 'rakib@ebbett.co.nz',           // Where notifications go
-    ],
-    'rate_limit' => [
-        'chat_per_minute' => 10,         // Max 10 chat messages per minute
-        'lead_per_minute' => 2,          // Max 2 lead submissions per minute
-        'ip_cache_ttl' => 60,            // Cache IP rate limits for 60 seconds
-    ],
-    'widget' => [
-        'enabled' => true,               // Widget is active
-    ],
-    'voice' => [
-        'enabled' => false,              // Text-only MVP (voice disabled)
-    ],
-];
-?>
+],
 ```
 
-**Keep this file out of version control** - add to `.gitignore`
+No wildcard origin is ever sent. `OPTIONS` preflight requests are
+answered by `Cors::handle()` before any other endpoint logic runs.
 
-### 3. File Uploads (Deployment Steps)
+## 9. Text-only configuration (voice disabled)
 
-Via SFTP or File Manager in Hostinger:
+- `config['voice']['enabled'] = false` — `voice-token.php` checks this
+  before anything else voice-related and returns HTTP 403 if false, so no
+  Realtime API call or token issuance can happen regardless of what else
+  is misconfigured.
+- `widget.js` has zero references to voice, microphone, or the Realtime
+  API — confirmed by direct source inspection, not assumed (see
+  `DEPLOYMENT-AUDIT-ROUND3.md` #11). No voice JS loads from the text
+  widget; `widget-voice.js`/`widget-voice.css` are uploaded but inert
+  unless something else explicitly includes them (nothing does).
+- No microphone permission prompt can appear, because nothing requests
+  `getUserMedia` from the text widget's code path.
 
-1. **Create directory structure:**
-   ```
-   mkdir public_html/ai-consultant/api/config
-   ```
+## 10. Email notification configuration
 
-2. **Upload all files from development:**
-   - From `mriagent/ai-consultant/` → `public_html/ai-consultant/`
-   - Preserve directory structure (widget.js, widget.css, api/ subdir, etc.)
+See section 3, step 5. `EmailNotifier.php` uses PHP's built-in `mail()` —
+**not SMTP**; there is no `smtp_host`/`smtp_port`/etc. to configure (an
+earlier version of this guide listed SMTP settings that no code ever
+read — corrected). Lead persistence to MySQL never depends on email
+succeeding or even being attempted.
 
-3. **Create secrets file:**
-   - Create `public_html/ai-consultant/api/config/secrets.php` (see section 2)
-   - **Do NOT upload from git** - create this directly in Hostinger
-   - Set permissions to 600
-
-4. **Verify database:**
-   - Ensure database and schema created (section 1)
-
-### 4. Permissions
-
-Set correct file permissions (via terminal or File Manager):
+## 11. Health endpoint testing
 
 ```bash
-# From Hostinger File Manager or SSH:
-chmod 644 public_html/ai-consultant/widget.js
-chmod 644 public_html/ai-consultant/widget.css
-chmod 644 public_html/ai-consultant/api/*.php
-chmod 755 public_html/ai-consultant/api/config/
-chmod 600 public_html/ai-consultant/api/config/secrets.php
+curl -s https://staging.mrakibulislam.com/ai-consultant/api/health.php
+# Expect: {"status":"ok","timestamp":"..."}
 ```
 
-### 5. CORS & Origin Validation
+This endpoint deliberately does **not** call the OpenAI API (it used to —
+that was a real bug: the widget calls this on every page load, so every
+visitor was triggering a live, billed OpenAI request for nothing). It now
+only checks: config loaded with required keys present, and a cheap
+`SELECT 1` against MySQL. `"status":"degraded"` means MySQL is
+unreachable or the OpenAI key is empty in config — check `error_log` for
+specifics (never exposed in the response body itself).
 
-The widget is served from `mrakibulislam.com` and makes POST requests to:
-- `https://mrakibulislam.com/ai-consultant/api/chat.php`
-- `https://mrakibulislam.com/ai-consultant/api/capture-lead.php`
+## 12. Functional testing (widget, standalone on staging)
 
-Both endpoints respond with:
-```
-Access-Control-Allow-Origin: https://mrakibulislam.com
-```
-
-**No external origins are allowed.** If the widget is ever used elsewhere, update the `ALLOW_ORIGIN` headers in the PHP files.
-
-## Widget Integration
-
-### In index.html (before `</body>`):
-
+Per the staging restriction in section 1, test the widget on its own
+page on staging first — do not add it to production `index.html` yet.
+Create a throwaway test page at `public_html/staging/test.html`:
 ```html
-<!-- AI Consultant Widget -->
+<!doctype html><html><body>
 <link rel="stylesheet" href="/ai-consultant/widget.css">
 <script defer src="/ai-consultant/widget.js"></script>
+</body></html>
 ```
+Then open `https://staging.mrakibulislam.com/test.html` and:
+1. Confirm the launcher button appears, no console errors.
+2. Open chat, ask "What services do you offer?" — expect a grounded reply
+   referencing Shopify/Zendesk/HubSpot/AI automation, no vendor branding.
+3. Follow up "What's the pricing?" — expect the assistant to recall this
+   is a continuation of the same conversation (multi-turn context).
+4. Ask something timeline-related (e.g. "how long would a Shopify build
+   take?") — expect it to defer to a discovery call, NOT cite "3 to 10
+   weeks" (that figure is explicitly marked not-approved-for-AI-use in
+   `knowledge/facts.json`; `KnowledgeLoader.php` filters it out).
+5. Submit a test lead through whatever lead-capture UI exists; confirm a
+   row appears in the staging `leads` table (`email.enabled=false` means
+   no real email gets sent while testing).
 
-The widget:
-- Auto-initializes on page load
-- Creates a launcher button in bottom-right
-- Text-only (voice disabled for MVP)
-- Makes requests to `/ai-consultant/api/chat.php`
-- Captures leads via `/ai-consultant/api/capture-lead.php`
+Delete `test.html` once done (see section 17, Cleanup).
 
-### CSS & JS Paths
+## 13. Security testing
 
-- **CSS:** `/ai-consultant/widget.css`
-- **JS:** `/ai-consultant/widget.js`
-- **API endpoints:** `/ai-consultant/api/chat.php` and `/ai-consultant/api/capture-lead.php`
-
-All relative to domain root `mrakibulislam.com`
-
-## Verification Steps (After Deployment)
-
-1. **Check widget loads:**
-   ```
-   https://mrakibulislam.com/index.html
-   Open browser console (F12) → no errors
-   Launcher button appears bottom-right
-   ```
-
-2. **Test conversation:**
-   - Click launcher
-   - Type: "What services do you offer?"
-   - Expect: Response from AI with Rakib's services
-
-3. **Check conversation history:**
-   - Follow up: "What's the pricing?"
-   - Expect: Assistant remembers prior context, responds naturally
-
-4. **Test lead capture:**
-   - Click "Contact us" (or similar lead form)
-   - Fill in name, email, company, problem
-   - Check DB: `SELECT * FROM leads` should have new entry
-   - Check inbox: Rakib should receive notification at email configured above
-
-5. **Test security:**
-   - Browser console: no XSS errors from error messages
-   - Try oversized payload: `curl -X POST -d '$(head -c 10000 /dev/zero | tr '\0' 'x')' https://mrakibulislam.com/ai-consultant/api/chat.php`
-   - Expect: 413 Payload Too Large
-
-## Health Check
-
-Health endpoint (optional, non-blocking):
-```
-GET /ai-consultant/api/health.php
-Response: {"status": "ok"}
-```
-
-This is called by the widget on load but doesn't block functionality if it fails.
-
-## Troubleshooting
-
-### "Service not configured" error
-- **Cause:** `config/secrets.php` not found or not readable
-- **Fix:** Verify file exists at `ai-consultant/api/config/secrets.php` with mode 644+
-
-### "Database error" in chat
-- **Cause:** MySQL connection failed
-- **Fix:** Check DB credentials in `secrets.php`; verify database exists; check Hostinger MySQL access
-
-### "No response from OpenAI"
-- **Cause:** API key invalid or API unreachable
-- **Fix:** Verify OpenAI API key in `secrets.php`; test with `curl https://api.openai.com/v1/models`
-
-### Widget doesn't load
-- **Cause:** CSS or JS file not found
-- **Fix:** Verify paths in index.html; check files are in `public_html/ai-consultant/`
-
-### Leads not emailing
-- **Cause:** PHP `mail()` not configured on the server, or `from`/`to` addresses wrong in `secrets.php`
-- **Note:** Lead data is NOT lost if email fails — it's saved to the database first, independent of email success
-- **Fix:** Check PHP error log for "EmailNotifier: Failed to send..." entries; verify Hostinger's PHP mail is enabled for your hosting plan (some shared plans require the `from` address to match a domain you own); check spam folder; as a fallback, query the `leads` table directly for new entries
-
-## Monitoring & Logs
-
-Backend logs errors to system error log (check via Hostinger panel):
-- **Location:** Usually in `error_log` file in `public_html/`
-- **Watch for:** `ConversationManager`, `EmailNotifier`, `OpenAIClient` errors
-
-## Knowledge Approval Status (IMPORTANT before going live)
-
-`knowledge/facts.json` is explicitly marked:
-```json
-"_meta": { "status": "DRAFT - pending owner approval before any production use" }
-```
-
-Specific sections and their approval state:
-- **Pricing:** `"status": "...Approved for AI disclosure by owner 2026-11-20..."` → ✅ approved, AI may disclose ranges with caveats.
-- **Timelines:** `"status": "PUBLISHED ON SITE BUT NOT YET APPROVED FOR AI USE..."` → ❌ NOT approved. `KnowledgeLoader.php` now filters these out of the system prompt and instructs the AI to defer timeline questions to a discovery call instead of citing "5-7 business days" etc.
-- **Case-study figures** (e.g. "85% average sales lift"): `claims_note` restricts the AI to citing them only as "published on the site for a specific engagement," never as a guarantee/typical outcome. The current system prompt enforces this via rule #4.
-
-**Before production use:** resolve the `owner_confirmations_needed` list in `facts.json`:
-```json
-"owner_confirmations_needed": [
-  "Approve published timelines for AI use",
-  "Confirm NZD/AUD wording",
-  "Confirm which case-study figures may be quoted"
-]
-```
-Once approved, update the `_meta.status` and `timelines.status` fields accordingly — `KnowledgeLoader.php` reads these status strings at runtime to decide what to include, so no code change is needed, just updating the JSON after owner sign-off.
-
-## Manual Test Plan (requires PHP + MySQL + OpenAI key)
-
-**This development environment has no PHP runtime available**, so the tests below could not be executed here — only verified by static source-code review (confirming the code contains the correct logic). Run these manually on a server with PHP, MySQL, and a test OpenAI key before trusting the MVP in staging.
-
-### Setup
 ```bash
-# 1. Run syntax check on every PHP file
+# Oversized request → expect 413
+curl -s -o /dev/null -w "%{http_code}\n" -X POST \
+  -d "$(python3 -c "print('x'*6000)")" \
+  https://staging.mrakibulislam.com/ai-consultant/api/chat.php
+
+# Malformed JSON → expect 400
+curl -s -X POST -d '{not valid json' \
+  https://staging.mrakibulislam.com/ai-consultant/api/chat.php
+
+# Wrong method → expect 405
+curl -s -o /dev/null -w "%{http_code}\n" \
+  https://staging.mrakibulislam.com/ai-consultant/api/chat.php
+
+# CORS from a disallowed origin → response should carry NO
+# Access-Control-Allow-Origin header (check with -i)
+curl -s -i -H "Origin: https://evil.example.com" \
+  https://staging.mrakibulislam.com/ai-consultant/api/health.php | grep -i access-control
+```
+
+## 14. Troubleshooting
+
+**"Service not configured"**
+- Cause: `Config::load()` couldn't find/read the secrets file, or a
+  required key is missing.
+- Fix: check PHP error log for the specific missing key or path (never
+  shown in the HTTP response itself); verify `config-path.php`'s return
+  value matches where you actually created the secrets file; verify 600
+  permissions didn't lock out the PHP process's own user (should be fine
+  under standard Hostinger shared-hosting PHP execution).
+
+**"Database error"**
+- Fix: check `mysql.*` values in the secrets file; confirm the staging
+  database exists and the Hostinger MySQL user has access to it from the
+  web server (usually `localhost` works on shared hosting).
+
+**CORS errors in browser console**
+- Fix: confirm `https://staging.mrakibulislam.com` (exact scheme+host, no
+  trailing slash) is listed in `cors.allowed_origins`.
+
+**Leads not emailing**
+- Expected while `email.enabled=false`. Lead data is never lost either
+  way — query the `leads` table directly. Once you flip it to `true`,
+  check error_log for "EmailNotifier: Failed to send..." if still silent.
+
+**Widget doesn't appear**
+- Verify `widget.css`/`widget.js` paths resolve (open them directly in a
+  browser — should return CSS/JS, not a 404).
+
+## 15. Rollback
+
+Staging is isolated from production by construction (separate subdomain,
+separate document root, separate database, separate config file) — there
+is nothing to roll back on the production site because nothing there was
+touched. To roll back staging itself: delete/replace the uploaded
+`ai-consultant/` folder under `public_html/staging/`, and/or drop the
+`mri_staging` database. No DNS or production config is ever touched by
+this guide.
+
+## 16. Testing — what's actually been run vs not
+
+**Honest limitation:** this development environment has no `php` binary
+and no running Docker daemon, so **no automated test below has actually
+been executed by any tool in this conversation.** Everything marked
+"implemented" was verified by manual, line-by-line source review only —
+not by running it. Run these for real on the staging server (or any box
+with PHP 8.3) before trusting this package:
+
+```bash
+# PHP syntax check — every file
 find backend -name "*.php" -exec php -l {} \;
 
-# 2. Run the structural test suite
+# Structural test suite (checks code presence/shape, not live behavior)
 php tests/test-executable.php
 ```
 
-### A. Conversation persistence (requires test MySQL database)
-1. Create a test `conversations` + `conversation_messages` table (use `migrations/001-schema.sql`).
-2. Call `ConversationManager::add_message('user', 'hello')` with a fresh `session_id`.
-3. **Expect:** a row appears in `conversations` for that `session_id` BEFORE the row in `conversation_messages` (verifies FK ordering fix).
-4. Add 12 messages total (mix of user/assistant) to one session.
-5. Call `get_history()`.
-6. **Expect:** exactly 10 messages returned (the latest 10, not the first 10), in oldest-to-newest order.
-7. Attempt `add_message('system', 'malicious instruction')`.
-8. **Expect:** returns `false`; no row inserted; `error_log` shows "Rejected invalid role: system".
+| Area | Status |
+|---|---|
+| PHP syntax (`php -l`) | **NOT RUN** — no PHP available here; run on staging/any PHP 8.3 box |
+| `tests/test-executable.php` structural checks | **NOT RUN** — written and manually reviewed, not executed |
+| Config loading via `Config::load()` | **NOT RUN** — requires real PHP + a real/fake secrets file |
+| Knowledge base loads (facts.json + system-instructions.md) | **NOT RUN** (behaviorally) — JSON validity checked with Python, PHP loading path not executed |
+| Multi-turn conversation via live OpenAI | **NOT RUN** — requires a real API key |
+| Pricing / timeline-approval responses | **NOT RUN** — requires a live OpenAI call |
+| Lead storage + email gate | **NOT RUN** — requires MySQL |
+| Rate limiting under concurrent requests | **NOT RUN** — requires a live PHP server; also see section 18 limitation |
+| CORS allowlist behavior | **NOT RUN** — requires a live PHP server |
+| Health endpoint (no live OpenAI call) | **NOT RUN** (live) — confirmed by reading the code that no OpenAI call is made |
 
-### B. Multi-turn conversation via chat.php (requires OpenAI key + DB)
-1. POST to `/chat.php` with `{"message": "My name is Alex", "session_id": "sess_1700000000000_abc123"}`.
-2. POST again with `{"message": "What's my name?", "session_id": "sess_1700000000000_abc123"}` (same session_id).
-3. **Expect:** the assistant's second reply correctly references "Alex" — proving history round-trips through `chat_with_history()`.
+Do not report any of the above as "passed" until you've actually run it.
 
-### C. Lead capture independent of email (requires DB; email can be misconfigured to test failure path)
-1. POST a valid lead to `/capture-lead.php` with email delivery intentionally broken (e.g., invalid `from` domain).
-2. **Expect:** HTTP 200, `{"success": true}`, AND a row exists in the `leads` table — confirming email failure does not block lead persistence or the success response.
+## 17. Cleanup of temporary diagnostic files
 
-### D. Input validation / oversized requests
-1. POST a 6000-byte body to `/chat.php`. **Expect:** HTTP 413.
-2. POST `{"message": 12345}` (number, not string) to `/chat.php`. **Expect:** HTTP 422 "Message is required".
-3. POST malformed JSON (`{not valid}`) to `/chat.php`. **Expect:** HTTP 400 "Invalid JSON".
-4. POST an 11000-byte body to `/capture-lead.php`. **Expect:** HTTP 413.
-5. POST `{"name": ["array", "not string"], ...}` to `/capture-lead.php`. **Expect:** HTTP 422 with type error.
+Before considering staging "done": delete `test.html` (section 12) and
+any ad-hoc debug scripts you created directly on the server (not tracked
+in git) once testing is complete. Do not leave diagnostic endpoints that
+expose config state, phpinfo(), or verbose errors reachable publicly.
 
-### E. Email header injection
-1. POST a lead with `email` containing a CRLF injection attempt, e.g. `"test@example.com\r\nBcc: attacker@evil.com"`.
-2. **Expect:** `filter_var(..., FILTER_VALIDATE_EMAIL)` rejects this as an invalid email format before it ever reaches the `mail()` headers (the malformed string fails validation), so `sanitize_email()` returns empty string and `notify_lead()`/`confirm_lead()` return `false` without sending.
-3. Verify no extra `Bcc:` header appears in actual sent mail headers (check mail server logs if available).
+## 18. Known limitation — rate limiting on shared hosting
 
-### Tests requiring Hostinger specifically (cannot be done locally)
-- PHP `mail()` actual delivery (shared hosting sendmail/postfix behavior varies by host)
-- Session cookie behavior under the live domain's actual SameSite/HTTPS configuration
-- Widget loading over the live CDN/caching layer (if any)
-- Real OpenAI API latency/rate-limit behavior under the production API key's tier
+`RateLimiter.php` uses PHP sessions plus a file-based per-IP fallback in
+`sys_get_temp_dir()`. This works for a single-visitor MVP load but has
+two shared-hosting caveats, documented rather than silently assumed away:
+- The temp directory can be cleared by the host at any time, resetting
+  counters early (fails open, not closed — acceptable for an MVP).
+- No file locking is used, so under genuinely concurrent requests from
+  the same IP there's a small race window where the count could
+  under-count by one or two requests. Not a security-critical gap for a
+  rate limiter whose purpose is abuse-dampening, not a hard quota, but
+  don't rely on it as an exact limit.
 
-## Future Enhancements (Phase 4+)
+## Knowledge Approval Status (read before enabling pricing/timeline answers)
 
-- Voice mode (currently disabled in `config/voice.enabled = false`)
-- Advanced analytics
-- Custom knowledge base UI
-- A/B testing
+`knowledge/facts.json` marks itself:
+```json
+"_meta": { "status": "DRAFT - pending owner approval before any production use" }
+```
+- **Pricing:** marked `"...Approved for AI disclosure by owner 2026-11-20..."` → AI may disclose ranges with caveats.
+- **Timelines:** marked `"PUBLISHED ON SITE BUT NOT YET APPROVED FOR AI USE..."` → `KnowledgeLoader.php` excludes these from the system prompt; the AI defers timeline questions to a discovery call instead.
+- **Case-study figures** (e.g. "85% average sales lift"): may be cited only as "published on the site for a specific engagement," never as a guarantee.
+
+Resolve `facts.json`'s `owner_confirmations_needed` list before promoting
+any of this to production use; `KnowledgeLoader.php` reads the status
+strings at runtime, so updating the JSON after sign-off needs no code
+change.
+
+## Future Enhancements (explicitly out of scope here)
+
+- Voice mode (Phase 4) — code exists, fully dormant, not touched this round
+- Integrating the widget into production `mri/index.html` — separate, owner-approved task
+- Advanced analytics, A/B testing, custom knowledge-base UI
 
 ---
 
-**Last updated:** Nov 24, 2026
+**Last updated:** Nov 29, 2026 — Round 3 (staging architecture + config/CORS consolidation)
 **MVP version:** Text-only (voice disabled)

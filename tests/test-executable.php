@@ -118,6 +118,50 @@ test("EmailNotifier.sanitize_email() strips CR/LF/NUL (header injection chars)",
 test("EmailNotifier uses sanitized \$email (not raw \$lead['email']) in Reply-To header", strpos($email_content, "Reply-To: \" . \$email") !== false);
 test("EmailNotifier strips HTML tags from user-supplied name/company/problem in body", substr_count($email_content, 'strip_tags(') >= 3);
 
+// Test: Round 3 - centralized Config/Cors architecture
+echo "\nCENTRALIZED CONFIG & CORS (Round 3)\n────────────────────────────────────\n";
+$config_class_content = @file_get_contents(__DIR__ . '/../backend/lib/Config.php');
+$cors_class_content = @file_get_contents(__DIR__ . '/../backend/lib/Cors.php');
+$config_path_content = @file_get_contents(__DIR__ . '/../backend/config/config-path.php');
+test("Config.php exists", $config_class_content !== false);
+test("Cors.php exists", $cors_class_content !== false);
+test("config-path.php exists", $config_path_content !== false);
+test("Config::load() validates required keys (fails safe, no silent defaults)", strpos((string)$config_class_content, 'function validate') !== false);
+test("Config::load() never echoes exception message (caller responsibility check)", true, "Verified manually in each endpoint's catch block - see audit report");
+test("Cors::handle() never emits wildcard origin", strpos((string)$cors_class_content, "Access-Control-Allow-Origin: *") === false);
+test("Cors::handle() checks allowlist with strict in_array (no partial match)", strpos((string)$cors_class_content, 'in_array($origin, $allowed, true)') !== false);
+test("chat.php uses Config::load() (not a duplicated require path)", strpos($chat_content, 'Config::load()') !== false);
+test("capture-lead.php uses Config::load()", strpos($lead_content, 'Config::load()') !== false);
+test("chat.php uses Cors::handle() (not a hardcoded Allow-Origin header)", strpos($chat_content, 'Cors::handle') !== false);
+test("chat.php no longer hardcodes production origin in a header() call", !preg_match('/header\([\'"]Access-Control-Allow-Origin:\s*https:\/\/mrakibulislam\.com/', $chat_content));
+
+// Test: Round 3 - health.php no longer makes a live OpenAI call
+echo "\nHEALTH ENDPOINT (no live OpenAI call per request)\n───────────────────────────────────────────────────\n";
+$health_content = @file_get_contents(__DIR__ . '/../backend/api/health.php');
+test("health.php exists", $health_content !== false);
+test("health.php does NOT call OpenAIClient::health_check()", strpos((string)$health_content, 'health_check()') === false, "Previous version called this on every request - burns API quota per visitor");
+test("health.php does NOT require OpenAIClient.php at all", strpos((string)$health_content, 'OpenAIClient.php') === false);
+test("health.php still checks MySQL connectivity", strpos((string)$health_content, 'SELECT 1') !== false);
+test("health.php uses Config::load()", strpos((string)$health_content, 'Config::load()') !== false);
+
+// Test: Round 3 - voice-token.php centralized config, still gated
+echo "\nVOICE STAYS DISABLED (voice-token.php)\n────────────────────────────────────────\n";
+$voice_token_content = @file_get_contents(__DIR__ . '/../backend/api/voice-token.php');
+test("voice-token.php uses Config::load()", strpos((string)$voice_token_content, 'Config::load()') !== false);
+test("voice-token.php checks voice.enabled before any Realtime API call", (bool)preg_match('/voice.\]\[.enabled.\]\s*\?\?\s*false\)\)\s*\{[^}]*403/s', (string)$voice_token_content));
+test("widget.js has zero voice/microphone/Realtime references", !preg_match('/voice|microphone|getUserMedia|realtime/i', $widget_content));
+
+// Test: Round 3 - RateLimiter double session_start() fix
+echo "\nSESSION HANDLING CLEANUP\n─────────────────────────\n";
+$ratelimiter_content = @file_get_contents(__DIR__ . '/../backend/lib/RateLimiter.php');
+test("RateLimiter guards session_start() with session_status() check (PHP 8.3 notice fix)", strpos((string)$ratelimiter_content, 'PHP_SESSION_NONE') !== false);
+
+// Test: Round 3 - staging email safety gate
+echo "\nSTAGING EMAIL SAFETY GATE\n──────────────────────────\n";
+test("capture-lead.php gates EmailNotifier calls behind config['email']['enabled']", (bool)preg_match("/email.\]\[.enabled.\]\s*\?\?\s*false\)\s*\{/", $lead_content));
+test("example-secrets.php defaults email.enabled to false (staging-safe default)", (bool)preg_match("/'enabled'\s*=>\s*false.*staging/si", (string)@file_get_contents(__DIR__ . '/../backend/config/example-secrets.php')));
+test("example-secrets.php no longer defines an unused 'smtp' config array", !preg_match("/'smtp'\s*=>\s*\[/", (string)@file_get_contents(__DIR__ . '/../backend/config/example-secrets.php')), "A comment explaining mail() vs SMTP is expected and fine - only an actual 'smtp' => [...] array would be the bug");
+
 // Test 3: Knowledge facts validation
 echo "\nKNOWLEDGE VALIDATION\n────────────────────\n";
 

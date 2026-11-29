@@ -13,12 +13,23 @@
 (function() {
   'use strict';
 
-  const CONFIG = {
+  // apiBase is a RELATIVE path by design: it resolves against whatever
+  // domain the widget is actually loaded from, so the same widget.js file
+  // works unmodified on both staging.mrakibulislam.com and
+  // mrakibulislam.com as long as /ai-consultant/api/ exists at the same
+  // relative location under each domain's document root.
+  //
+  // For a test harness page that needs to point at a DIFFERENT host than
+  // the one serving the page (e.g. testing the widget from a plain local
+  // HTML file against the staging API), set this BEFORE loading widget.js:
+  //   <script>window.MRI_WIDGET_CONFIG = { apiBase: 'https://staging.mrakibulislam.com/ai-consultant/api' };</script>
+  //   <script defer src="https://staging.mrakibulislam.com/ai-consultant/widget.js"></script>
+  // Normal same-origin deployment needs no override at all.
+  const CONFIG = Object.assign({
     apiBase: '/ai-consultant/api',
-    domain: 'mrakibulislam.com',
     maxMessageLength: 1000,
     typingIndicatorMs: 300,
-  };
+  }, (typeof window !== 'undefined' && window.MRI_WIDGET_CONFIG) || {});
 
   let widget = {
     isOpen: false,

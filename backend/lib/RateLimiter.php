@@ -23,8 +23,15 @@ class RateLimiter {
             return true; // No limit defined
         }
 
-        // Session-based: count requests in this session in the past minute
-        session_start();
+        // Session-based: count requests in this session in the past minute.
+        // Guarded: every caller (chat.php, capture-lead.php, voice-token.php)
+        // already calls session_start() itself before reaching here: calling
+        // it again unconditionally emits a PHP notice under PHP 8.3's
+        // stricter warnings. Only start one if none is active yet (keeps
+        // this class usable standalone too, e.g. from a test).
+        if (session_status() === PHP_SESSION_NONE) {
+            session_start();
+        }
         $key = "rl_" . $action;
         $now = time();
 

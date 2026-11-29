@@ -1,0 +1,23 @@
+# Secrets - never track real credentials, anywhere in this repo.
+# backend/config/config-path.php is explicitly fine to commit - it holds
+# only a path string, never a credential. The file it points to (default:
+# backend/config/secrets.php) is what must never be tracked.
+backend/config/secrets.php
+**/secrets.php
+*.env
+.env
+.env.local
+
+# Local testing / runtime artifacts
+*.log
+*.sqlite
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

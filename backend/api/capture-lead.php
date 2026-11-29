@@ -9,17 +9,9 @@
  */
 
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: https://mrakibulislam.com');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
 header('X-Content-Type-Options: nosniff');
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit;
-}
-
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'OPTIONS') {
     http_response_code(405);
     echo json_encode(['success' => false, 'error' => 'Method not allowed']);
     exit;
@@ -27,25 +19,32 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 session_start();
 
-// Load config (must be at ./config/secrets.php relative to this API directory)
+// Load libraries (Config/Cors first - everything else needs $config)
+require(__DIR__ . '/../lib/Config.php');
+require(__DIR__ . '/../lib/Cors.php');
+require(__DIR__ . '/../lib/RateLimiter.php');
+require(__DIR__ . '/../lib/LeadStore.php');
+require(__DIR__ . '/../lib/AuditLog.php');
+require(__DIR__ . '/../lib/EmailNotifier.php');
+
+// Load config via the single shared loader (backend/lib/Config.php).
 try {
-    $config_path = __DIR__ . '/config/secrets.php';
-    if (!file_exists($config_path)) {
-        throw new Exception("Config not found at: $config_path");
-    }
-    $config = require($config_path);
-} catch (Exception $e) {
-    error_log("Config error: " . $e->getMessage());
+    $config = Config::load();
+} catch (Config_Exception $e) {
+    error_log("capture-lead.php config error: " . $e->getMessage());
     http_response_code(500);
     echo json_encode(['success' => false, 'error' => 'Service not configured']);
     exit;
 }
 
-// Load libraries
-require(__DIR__ . '/../lib/RateLimiter.php');
-require(__DIR__ . '/../lib/LeadStore.php');
-require(__DIR__ . '/../lib/AuditLog.php');
-require(__DIR__ . '/../lib/EmailNotifier.php');
+// CORS: allowlist-checked against $config['cors']['allowed_origins'].
+Cors::handle($config);
+
+if (!($config['widget']['enabled'] ?? false)) {
+    http_response_code(503);
+    echo json_encode(['success' => false, 'error' => 'Service unavailable']);
+    exit;
+}
 
 // Request size limit (10KB max)
 $content_length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
@@ -151,10 +150,17 @@ if (!$result['success']) {
     exit;
 }
 
-// Send notifications (don't fail if email fails - lead is already saved)
-$notifier = new EmailNotifier($config);
-$notifier->notify_lead(compact('name', 'email', 'company', 'problem'));
-$notifier->confirm_lead(compact('name', 'email'));
+// Send notifications (don't fail if email fails - lead is already saved).
+// STAGING SAFETY: config['email']['enabled'] must be explicitly true, or
+// no mail() call is attempted at all - prevents accidentally emailing a
+// misconfigured or real address while testing lead capture on staging.
+if ($config['email']['enabled'] ?? false) {
+    $notifier = new EmailNotifier($config);
+    $notifier->notify_lead(compact('name', 'email', 'company', 'problem'));
+    $notifier->confirm_lead(compact('name', 'email'));
+} else {
+    error_log("capture-lead.php: email notifications disabled (config['email']['enabled']=false) - lead saved, no email sent");
+}
 
 echo json_encode(['success' => true, 'message' => 'Thank you. We\'ll be in touch']);
 ?>

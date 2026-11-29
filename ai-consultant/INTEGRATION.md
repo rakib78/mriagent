@@ -1,6 +1,16 @@
 # AI Consultant Widget — Integration guide
 
+> **Staging note:** integrating this widget into the live `mri/index.html`
+> (production) is a SEPARATE task requiring explicit owner approval. For
+> staging verification on `staging.mrakibulislam.com`, test the widget on
+> its own standalone test page there first (see `DEPLOYMENT-HOSTINGER.md`
+> → "Functional testing") — do not touch the production website's
+> `index.html` as part of a staging deployment.
+
 Add the widget to `mri/index.html` with two lines before `</body>`.
+(The steps below describe the eventual production integration — follow
+them only once staging has been reviewed and the owner has approved
+rolling this into production.)
 
 ## Quick start
 
@@ -51,14 +61,21 @@ Add these lines just before it:
 - **Opens a chat window:** 400px wide on desktop, full-width on mobile (90vw)
 - **Sends messages to the backend:** calls `/ai-consultant/api/chat.php`
 - **Displays responses:** with typing indicator while waiting
-- **Remembers session:** within the same browser tab (resets on reload)
+- **Remembers session:** `sessionStorage`-backed session_id, synced with the
+  server; the backend persists the last 10 messages per session in MySQL
+  (`conversation_messages` table) so multi-turn context survives a reload
+  within the same session - this was NOT true in an earlier version of this
+  doc, which is why it's called out explicitly here.
+- **Captures leads:** a separate `/ai-consultant/api/capture-lead.php`
+  endpoint exists and is wired to `EmailNotifier` - this is NOT part of
+  `widget.js`'s chat UI itself; see `backend/api/capture-lead.php`.
 - **Shows errors gracefully:** if service is down, users can email or call
 
 ## What it does NOT do (yet)
 
-- Voice (Phase 4)
-- Lead capture (manual implementation; not in this phase)
-- Storage of conversations (stays in memory, lost on reload)
+- Voice (Phase 4 — code exists in `widget-voice.js`/`voice-token.php` but is
+  fully dormant; `config['voice']['enabled']` is `false` and nothing loads
+  or references voice code from the text widget)
 - Analytics or tracking
 
 ## Customization

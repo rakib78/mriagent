@@ -1,4 +1,11 @@
-# Deployment Guide
+# Deployment Guide (SUPERSEDED)
+
+> **This file is kept for history only and is out of date (references "65 tests"
+> and a config path that no longer matches the code).** The one authoritative,
+> current deployment guide is **[DEPLOYMENT-HOSTINGER.md](DEPLOYMENT-HOSTINGER.md)**.
+> Use that file, not this one.
+
+---
 
 ## Pre-deployment checklist
 
