@@ -52,11 +52,29 @@ return [
         'to' => 'REPLACE-WITH-STAGING-TEST-INBOX@example.com',
     ],
     'rate_limit' => [
+        // Per PHP session, per 60 seconds:
         'chat_per_minute' => 10,
         'lead_per_minute' => 2,
+        // Per client IP (REMOTE_ADDR only), per 60 seconds. Optional;
+        // defaults to 3x the session limit if omitted.
+        'chat_per_minute_ip' => 30,
+        'lead_per_minute_ip' => 5,
+        // Optional: where IP counters are kept. Must be writable by PHP and
+        // OUTSIDE public_html. Defaults to the system temp dir if omitted.
+        // 'storage_dir' => '/home/REPLACE-ACCOUNT/mri-staging-data/ratelimit',
+    ],
+    'knowledge' => [
+        // REQUIRED. Absolute path to the folder holding facts.json and
+        // system-instructions.md. Must be OUTSIDE public_html: chat.php
+        // refuses to answer if it's missing, unreadable, relative, or
+        // inside the web root.
+        'dir' => '/home/REPLACE-ACCOUNT/mri-staging-data/knowledge',
     ],
     'retention' => [
         'lead_months' => 12,
+        // Stored conversations (consent given) are deleted this many days
+        // after their last message. Must match the 90 days the widget's
+        // consent text promises.
         'conversation_days' => 90,
     ],
     'widget' => [

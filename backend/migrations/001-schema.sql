@@ -1,5 +1,15 @@
 -- Schema for mri AI consultant backend
 -- Run this once after creating the database on Hostinger
+--
+-- Consent model (see backend/lib/ChatService.php):
+--   conversations / conversation_messages are written ONLY when the visitor
+--   ticks "Remember this conversation" in the widget (consent_to_store=true).
+--   Without consent, chat.php never reads or writes these two tables.
+--   Rows are therefore always created with consent_to_store = 1.
+--   `session_id` holds a server-generated conversation id (32 hex chars,
+--   kept in the PHP session), never a value supplied by the browser.
+--   Retention: ConversationManager::cleanup_expired() deletes conversations
+--   (and their messages) 90 days after last_message_at.
 
 CREATE TABLE IF NOT EXISTS leads (
     id INT AUTO_INCREMENT PRIMARY KEY,

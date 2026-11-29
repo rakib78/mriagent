@@ -4,8 +4,18 @@
  *
  * POST /ai-consultant/api/chat.php
  *
- * Request: { "message": "...", "session_id": "...", "consent_to_store": false }
- * Response: { "success": true|false, "reply": "...", "error": "...", "session_id": "..." }
+ * Chat request:
+ *   { "message": "...", "consent_to_store": false, "history": [ {"role":"user"|"assistant","content":"..."}, ... ] }
+ *   - consent_to_store must be the JSON boolean true to enable storage;
+ *     anything else (missing, false, "true", 1) means NO storage.
+ *   - history is used only when consent_to_store is not true.
+ * Forget request (visitor unticks the consent box):
+ *   { "forget": true }  -> deletes any stored conversation for this PHP session.
+ *
+ * Response: { "success": true|false, "reply": "...", "stored": true|false, "error": "..." }
+ *
+ * See ChatService.php and DEPLOYMENT-HOSTINGER.md ("Privacy and consent")
+ * for exactly what is stored, when, and for how long.
  */
 
 header('Content-Type: application/json');
@@ -19,16 +29,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'OPT
 
 session_start();
 
-// Load libraries (Config/Cors first - everything else needs $config)
 require(__DIR__ . '/../lib/Config.php');
 require(__DIR__ . '/../lib/Cors.php');
+require(__DIR__ . '/../lib/KnowledgeLoader.php');
 require(__DIR__ . '/../lib/OpenAIClient.php');
 require(__DIR__ . '/../lib/RateLimiter.php');
 require(__DIR__ . '/../lib/AuditLog.php');
 require(__DIR__ . '/../lib/ConversationManager.php');
+require(__DIR__ . '/../lib/ChatService.php');
 
-// Load config via the single shared loader (backend/lib/Config.php).
-// Never echo $e->getMessage() to the browser - it may contain a filesystem path.
 try {
     $config = Config::load();
 } catch (Config_Exception $e) {
@@ -38,8 +47,6 @@ try {
     exit;
 }
 
-// CORS: allowlist-checked against $config['cors']['allowed_origins'].
-// Handles OPTIONS preflight and exits for it.
 Cors::handle($config);
 
 if (!($config['widget']['enabled'] ?? false)) {
@@ -48,68 +55,96 @@ if (!($config['widget']['enabled'] ?? false)) {
     exit;
 }
 
-// Request size limit (5KB max)
+// Request size limit. 48 KB allows the message plus up to 10 history
+// turns (the widget caps each at 4000 chars) with JSON overhead.
+const CHAT_MAX_BODY = 49152;
 $content_length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
-if ($content_length > 5000) {
+if ($content_length > CHAT_MAX_BODY) {
+    http_response_code(413);
+    echo json_encode(['success' => false, 'error' => 'Request too large']);
+    exit;
+}
+$raw = file_get_contents('php://input', false, null, 0, CHAT_MAX_BODY + 1);
+if ($raw === false || strlen($raw) > CHAT_MAX_BODY) {
     http_response_code(413);
     echo json_encode(['success' => false, 'error' => 'Request too large']);
     exit;
 }
 
-// Input
-$raw = file_get_contents('php://input');
-if ($raw === false || strlen($raw) > 5000) {
-    http_response_code(413);
-    echo json_encode(['success' => false, 'error' => 'Request too large']);
-    exit;
-}
-
-$data = @json_decode($raw, true);
+$data = json_decode($raw, true);
 if (!is_array($data)) {
     http_response_code(400);
     echo json_encode(['success' => false, 'error' => 'Invalid JSON']);
     exit;
 }
 
-$message = trim($data['message'] ?? '');
-$consent = (bool)($data['consent_to_store'] ?? false);
+// Strict: only the JSON boolean true counts as consent.
+$consent = (($data['consent_to_store'] ?? false) === true);
 
-// Resolve session ID: prefer client-supplied session_id (widget.js persists this
-// in sessionStorage across requests), validated strictly against expected format.
-// Fall back to PHP's native session cookie if client doesn't supply a valid one.
-// This avoids the previous bug where the client's session_id was silently ignored
-// and conversation history was keyed on PHP's session cookie instead - which is
-// unreliable for a widget (cookie/SameSite restrictions can vary per embed context).
-$client_session_id = $data['session_id'] ?? '';
-if (is_string($client_session_id) && preg_match('/^sess_[0-9]{10,14}_[a-z0-9]{1,12}$/', $client_session_id)) {
-    $session_id = $client_session_id;
-} else {
-    // Invalid or missing client session id - use PHP's native session as fallback
-    $session_id = session_id();
+function chat_connect_db($config) {
+    try {
+        return new PDO(
+            sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
+                $config['mysql']['host'],
+                $config['mysql']['port'],
+                $config['mysql']['database']
+            ),
+            $config['mysql']['username'],
+            $config['mysql']['password'],
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+        );
+    } catch (PDOException $e) {
+        error_log("chat.php MySQL error: " . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Database error. Please email hello@mrakibulislam.com']);
+        exit;
+    }
 }
 
-// Validate message presence and type
-if (!is_string($message) || empty($message)) {
+// ── Forget: visitor withdrew consent ─────────────────────────────────
+if (($data['forget'] ?? false) === true) {
+    $deleted = true;
+    if (!empty($_SESSION['mri_conversation_id'])) {
+        $pdo = chat_connect_db($config);
+        $conv = new ConversationManager($pdo, $_SESSION['mri_conversation_id']);
+        $deleted = $conv->delete_conversation();
+    }
+    unset($_SESSION['mri_conversation_id']);
+    if (!$deleted) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Could not delete the stored conversation. Please email hello@mrakibulislam.com']);
+        exit;
+    }
+    echo json_encode(['success' => true, 'forgotten' => true]);
+    exit;
+}
+
+// ── Validate message ──────────────────────────────────────────────────
+$message = $data['message'] ?? null;
+if (!is_string($message) || trim($message) === '') {
     http_response_code(422);
     echo json_encode(['success' => false, 'error' => 'Message is required']);
     exit;
 }
-
-// Validate message length
+$message = trim($message);
 if (strlen($message) > 1000) {
     http_response_code(422);
     echo json_encode(['success' => false, 'error' => 'Message is too long (max 1000 chars)']);
     exit;
 }
-
-// Validate message contains content (not just whitespace)
-if (strlen(trim($message)) < 2) {
+if (strlen($message) < 2) {
     http_response_code(422);
     echo json_encode(['success' => false, 'error' => 'Message is too short']);
     exit;
 }
+$client_history = $data['history'] ?? [];
+if (!is_array($client_history)) {
+    http_response_code(422);
+    echo json_encode(['success' => false, 'error' => 'Invalid history']);
+    exit;
+}
 
-// Rate limit
+// ── Rate limit (session AND client IP, see RateLimiter.php) ───────────
 $limiter = new RateLimiter($config['rate_limit']);
 if (!$limiter->check('chat_per_minute')) {
     http_response_code(429);
@@ -117,42 +152,39 @@ if (!$limiter->check('chat_per_minute')) {
     exit;
 }
 
-// MySQL connection
+$pdo = chat_connect_db($config);
+
+// Metadata only (no message content). See privacy notes in the deployment guide.
+$audit = new AuditLog($pdo);
+$audit->log('chat_message', ['message_length' => strlen($message), 'consent_to_store' => $consent]);
+
+// ── Knowledge must load, or we refuse rather than answer ungrounded ──
 try {
-    $pdo = new PDO(
-        sprintf('mysql:host=%s;port=%d;dbname=%s',
-            $config['mysql']['host'],
-            $config['mysql']['port'],
-            $config['mysql']['database']
-        ),
-        $config['mysql']['username'],
-        $config['mysql']['password'],
-        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
-    );
-} catch (PDOException $e) {
-    error_log("MySQL error: " . $e->getMessage());
-    http_response_code(500);
-    echo json_encode(['success' => false, 'error' => 'Database error. Please email hello@mrakibulislam.com']);
+    $loader = new KnowledgeLoader($config['knowledge']['dir']);
+    $client = new OpenAIClient($config, $loader->build_system_prompt());
+} catch (Knowledge_Exception $e) {
+    error_log("chat.php knowledge error: " . $e->getMessage());
+    http_response_code(503);
+    echo json_encode(['success' => false, 'error' => 'Service temporarily unavailable. Please email hello@mrakibulislam.com']);
     exit;
 }
 
-// Audit
-$audit = new AuditLog($pdo);
-$audit->log('chat_message', ['message_length' => strlen($message)]);
+// ── Consent decides where history comes from and whether we store ────
+$conv = null;
+if ($consent) {
+    if (empty($_SESSION['mri_conversation_id'])) {
+        $_SESSION['mri_conversation_id'] = ConversationManager::new_conversation_id();
+    }
+    $conv = new ConversationManager($pdo, $_SESSION['mri_conversation_id']);
 
-// Get conversation history
-$conv = new ConversationManager($pdo, $session_id);
-$history = $conv->get_history();
-
-// Call OpenAI with history
-$client = new OpenAIClient($config);
-$result = $client->chat_with_history($message, $history);
-
-// Save messages to history
-$conv->add_message('user', $message);
-if ($result['success']) {
-    $conv->add_message('assistant', $result['reply']);
+    // Opportunistic retention cleanup (~1 in 100 consented requests).
+    if (random_int(1, 100) === 1) {
+        ConversationManager::cleanup_expired($pdo, $config['retention']['conversation_days'] ?? 90);
+    }
 }
+
+$service = new ChatService($client);
+$result = $service->reply($message, $consent, $client_history, $conv);
 
 if (!$result['success']) {
     http_response_code(503);
@@ -166,6 +198,6 @@ if (!$result['success']) {
 echo json_encode([
     'success' => true,
     'reply' => $result['reply'],
-    'session_id' => $session_id,
+    'stored' => $result['stored'],
 ]);
 ?>

@@ -53,15 +53,16 @@ if ($has_history_method) {
     exit(1);
 }
 
-// Test 4: Verify chat.php includes ConversationManager
-echo "Test 4: chat.php includes ConversationManager\n";
+// Test 4: History/storage logic lives in ChatService (consent-gated), used by chat.php
+echo "Test 4: chat.php uses ChatService, which reads/stores history only with consent\n";
 $chat_content = file_get_contents(__DIR__ . '/../backend/api/chat.php');
-if (strpos($chat_content, 'ConversationManager') !== false &&
-    strpos($chat_content, 'get_history()') !== false &&
-    strpos($chat_content, 'add_message(') !== false) {
-    echo "✓ chat.php calls ConversationManager.get_history() and add_message()\n\n";
+$service_content = file_get_contents(__DIR__ . '/../backend/lib/ChatService.php');
+if (strpos($chat_content, 'new ChatService') !== false &&
+    strpos($service_content, 'get_history()') !== false &&
+    strpos($service_content, "add_message('user'") !== false) {
+    echo "✓ ChatService calls get_history() and add_message() (consent path only)\n\n";
 } else {
-    echo "✗ chat.php does not properly use ConversationManager\n";
+    echo "✗ chat.php / ChatService do not wire conversation history as expected\n";
     exit(1);
 }
 
@@ -109,9 +110,9 @@ if (strpos($knowledge_content, 'powered by Claude AI') === false) {
 echo "Test 8: API endpoints enforce request size limits\n";
 $chat_content = file_get_contents(__DIR__ . '/../backend/api/chat.php');
 $lead_content = file_get_contents(__DIR__ . '/../backend/api/capture-lead.php');
-if ((strpos($chat_content, '5000') !== false || strpos($chat_content, '5KB') !== false) &&
+if (strpos($chat_content, 'CHAT_MAX_BODY = 49152') !== false &&
     (strpos($lead_content, '10000') !== false || strpos($lead_content, '10KB') !== false)) {
-    echo "✓ chat.php has 5KB limit, capture-lead.php has 10KB limit\n\n";
+    echo "✓ chat.php has 48KB limit (message + 10 history turns), capture-lead.php has 10KB limit\n\n";
 } else {
     echo "✗ Request size limits not properly implemented\n";
     exit(1);

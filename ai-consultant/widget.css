@@ -393,3 +393,21 @@
   outline: 2px solid var(--mri-primary);
   outline-offset: 2px;
 }
+
+/* Storage consent (unticked by default) */
+.mri-consent {
+  padding: 6px 12px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #555;
+}
+.mri-consent label {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.mri-consent input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}

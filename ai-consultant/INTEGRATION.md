@@ -61,11 +61,12 @@ Add these lines just before it:
 - **Opens a chat window:** 400px wide on desktop, full-width on mobile (90vw)
 - **Sends messages to the backend:** calls `/ai-consultant/api/chat.php`
 - **Displays responses:** with typing indicator while waiting
-- **Remembers session:** `sessionStorage`-backed session_id, synced with the
-  server; the backend persists the last 10 messages per session in MySQL
-  (`conversation_messages` table) so multi-turn context survives a reload
-  within the same session - this was NOT true in an earlier version of this
-  doc, which is why it's called out explicitly here.
+- **Multi-turn context, consent-based storage:** by default nothing is
+  stored on the server; the page keeps the conversation in memory and
+  sends the last 10 turns with each message. Only if the visitor ticks
+  "Remember this conversation" does the backend store messages in MySQL
+  (up to 90 days); unticking deletes them. See "Privacy and consent" in
+  `DEPLOYMENT-HOSTINGER.md`.
 - **Captures leads:** a separate `/ai-consultant/api/capture-lead.php`
   endpoint exists and is wired to `EmailNotifier` - this is NOT part of
   `widget.js`'s chat UI itself; see `backend/api/capture-lead.php`.

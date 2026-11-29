@@ -50,9 +50,10 @@ test("OpenAIClient class loads", class_exists('OpenAIClient') || require(__DIR__
 echo "\nCODE STRUCTURE TESTS\n────────────────────\n";
 
 $chat_content = file_get_contents(__DIR__ . '/../backend/api/chat.php');
-test("chat.php has request size limit check", strpos($chat_content, 'CONTENT_LENGTH') !== false || strpos($chat_content, '5000') !== false);
-test("chat.php uses ConversationManager", strpos($chat_content, 'get_history') !== false);
-test("chat.php calls chat_with_history", strpos($chat_content, 'chat_with_history') !== false);
+test("chat.php has request size limit check", strpos($chat_content, 'CONTENT_LENGTH') !== false && strpos($chat_content, 'CHAT_MAX_BODY') !== false);
+test("chat.php routes replies through ChatService", strpos($chat_content, 'new ChatService') !== false);
+test("chat.php only builds a ConversationManager inside the consent branch", (bool)preg_match('/\$conv\s*=\s*null;\s*if\s*\(\$consent\)\s*\{.*?new ConversationManager/s', $chat_content));
+test("chat.php treats only JSON true as consent", strpos($chat_content, "=== true)") !== false);
 
 $lead_content = file_get_contents(__DIR__ . '/../backend/api/capture-lead.php');
 test("capture-lead.php has request size limit", strpos($lead_content, '10000') !== false);
@@ -73,21 +74,23 @@ test("EmailNotifier has no 24-hour promise", strpos($email_content, 'will respon
 $cm_content = file_get_contents(__DIR__ . '/../backend/lib/ConversationManager.php');
 test("ConversationManager ensures conversation exists before insert (FK)", strpos($cm_content, 'ensure_conversation_exists') !== false);
 test("ConversationManager.add_message() calls ensure_conversation_exists()", (bool)preg_match('/function add_message.*?ensure_conversation_exists\(\)/s', $cm_content));
-test("ConversationManager.get_history() rejects non-user/assistant roles", (bool)preg_match("/function get_history.*?in_array\(\\\$row\['role'\], \['user', 'assistant'\]\)/s", $cm_content));
-test("ConversationManager.add_message() rejects non-user/assistant roles", (bool)preg_match("/function add_message.*?in_array\(\\\$role, \['user', 'assistant'\]\)/s", $cm_content));
+test("ConversationManager.get_history() rejects non-user/assistant roles", (bool)preg_match("/function get_history.*?in_array\(\\\$row\['role'\], \['user', 'assistant'\], true\)/s", $cm_content));
+test("ConversationManager.add_message() rejects non-user/assistant roles", (bool)preg_match("/function add_message.*?in_array\(\\\$role, \['user', 'assistant'\], true\)/s", $cm_content));
 test("ConversationManager.add_message() has no 'system' in allowed roles", strpos($cm_content, "['user', 'assistant', 'system']") === false, "Old version allowed browser-supplied 'system' role");
-test("ConversationManager gets LATEST messages (ORDER BY ... DESC)", strpos($cm_content, 'ORDER BY created_at DESC') !== false);
+test("ConversationManager gets LATEST messages (ORDER BY id DESC)", strpos($cm_content, 'ORDER BY id DESC') !== false);
 test("ConversationManager reverses DESC result to chronological order", strpos($cm_content, 'array_reverse') !== false);
 test("ConversationManager logs persistence failures (not silently 'successful')", substr_count($cm_content, 'error_log(') >= 5);
-test("ConversationManager.add_message() returns false on insert failure", (bool)preg_match('/if\s*\(!\$result\)\s*\{[^}]*return false/s', $cm_content));
+test("ConversationManager uses a server-generated id (random_bytes)", strpos($cm_content, 'random_bytes(16)') !== false);
 
 $widget_content = file_get_contents(__DIR__ . '/../ai-consultant/widget.js');
 
-// Test: session ID handling fix (chat.php)
-echo "\nSESSION ID CONSISTENCY\n───────────────────────\n";
-test("chat.php validates client-supplied session_id format", strpos($chat_content, "preg_match('/^sess_") !== false);
-test("chat.php falls back to PHP session_id() if client session_id invalid", strpos($chat_content, '$session_id = session_id();') !== false);
-test("widget.js syncs session_id from server response", strpos($widget_content, 'data.session_id') !== false);
+// Test: consent wiring between widget and backend
+echo "\nCONSENT WIRING (widget.js <-> chat.php)\n─────────────────────────────────────────\n";
+test("chat.php keys stored conversations on the PHP session, not the request", strpos($chat_content, "\$_SESSION['mri_conversation_id']") !== false && strpos($chat_content, "\$data['session_id']") === false);
+test("widget.js no longer sends a client session_id", strpos($widget_content, 'session_id') === false);
+test("widget.js consent checkbox defaults to unticked", strpos($widget_content, 'consentToStore: false') !== false);
+test("widget.js sends history only when consent is off", strpos($widget_content, 'if (!widget.consentToStore)') !== false);
+test("widget.js sends forget on untick", strpos($widget_content, 'forget: true') !== false);
 test("widget.js uses textContent for errors", preg_match('/addErrorMessage.*\.textContent\s*=/s', $widget_content) > 0);
 
 // Test: multi-turn history passed to OpenAI
@@ -104,7 +107,7 @@ test("EmailNotifier.notify_lead() catches invalid email and returns false (not t
 
 // Test: invalid JSON / field types / oversized requests
 echo "\nINPUT VALIDATION\n────────────────\n";
-test("chat.php rejects request body over 5000 bytes before JSON decode", (bool)preg_match('/strlen\(\$raw\)\s*>\s*5000/', $chat_content));
+test("chat.php rejects request body over CHAT_MAX_BODY before JSON decode", (bool)preg_match('/strlen\(\$raw\)\s*>\s*CHAT_MAX_BODY/', $chat_content));
 test("chat.php rejects non-array (invalid) JSON", (bool)preg_match('/if\s*\(!is_array\(\$data\)\)/', $chat_content));
 test("chat.php rejects non-string message type", strpos($chat_content, '!is_string($message)') !== false);
 test("capture-lead.php rejects request body over 10000 bytes before JSON decode", (bool)preg_match('/strlen\(\$raw\)\s*>\s*10000/', $lead_content));

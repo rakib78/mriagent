@@ -29,12 +29,14 @@
     apiBase: '/ai-consultant/api',
     maxMessageLength: 1000,
     typingIndicatorMs: 300,
+    historyTurns: 10,           // must match ChatService::MAX_HISTORY
+    historyItemMaxChars: 4000,  // must match ChatService::MAX_HISTORY_CONTENT
   }, (typeof window !== 'undefined' && window.MRI_WIDGET_CONFIG) || {});
 
   let widget = {
     isOpen: false,
     isLoading: false,
-    sessionId: null,
+    consentToStore: false,
     messages: [],
     container: null,
     chatBox: null,
@@ -54,8 +56,9 @@
       return;
     }
 
-    // Generate session ID
-    widget.sessionId = generateSessionId();
+    // Consent to server-side storage. OFF unless the visitor ticked the
+    // box earlier in this browser tab (kept in sessionStorage only).
+    widget.consentToStore = readStoredConsent();
 
     // Create launcher
     createLauncher();
@@ -68,15 +71,65 @@
   }
 
   /**
-   * Generate a unique session ID for this visitor
+   * Consent model (must match backend/lib/ChatService.php):
+   * - Unticked (default): nothing is stored on the server. This tab keeps
+   *   the conversation in memory and sends the last 10 turns with each
+   *   message so the assistant can follow the conversation. Closing or
+   *   reloading the page loses it.
+   * - Ticked: the server stores the conversation (up to 90 days) so it
+   *   can continue after a reload in this browser session.
+   * - Unticking: the server deletes what it stored for this session.
    */
-  function generateSessionId() {
-    const existing = sessionStorage.getItem('mri_session_id');
-    if (existing) return existing;
+  function readStoredConsent() {
+    try {
+      return sessionStorage.getItem('mri_consent_to_store') === 'yes';
+    } catch (e) {
+      return false;
+    }
+  }
 
-    const id = 'sess_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-    sessionStorage.setItem('mri_session_id', id);
-    return id;
+  function writeStoredConsent(value) {
+    try {
+      if (value) {
+        sessionStorage.setItem('mri_consent_to_store', 'yes');
+      } else {
+        sessionStorage.removeItem('mri_consent_to_store');
+      }
+    } catch (e) {
+      // sessionStorage unavailable (private mode): consent lasts for this page only
+    }
+  }
+
+  async function onConsentChange(e) {
+    const checked = e.target.checked;
+    widget.consentToStore = checked;
+    writeStoredConsent(checked);
+    if (!checked) {
+      try {
+        const response = await fetch(CONFIG.apiBase + '/chat.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ forget: true }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (data.success) {
+          addSystemMessage('Storage turned off. Anything stored for this conversation has been deleted.');
+        } else {
+          addErrorMessage('Could not confirm deletion of the stored conversation.');
+        }
+      } catch (err) {
+        addErrorMessage('Could not confirm deletion of the stored conversation.');
+      }
+    }
+  }
+
+  /** Last 10 user/assistant turns from this page, for the no-consent path. */
+  function buildClientHistory() {
+    return widget.messages
+      .filter(m => m.role === 'user' || m.role === 'assistant')
+      .slice(-CONFIG.historyTurns)
+      .map(m => ({ role: m.role, content: String(m.text).slice(0, CONFIG.historyItemMaxChars) }));
   }
 
   /**
@@ -144,12 +197,31 @@
     inputArea.appendChild(widget.inputField);
     inputArea.appendChild(widget.sendBtn);
 
+    // Consent to storage: unticked by default, explained before agreeing.
+    const consentArea = document.createElement('div');
+    consentArea.className = 'mri-consent';
+    const consentLabel = document.createElement('label');
+    const consentBox = document.createElement('input');
+    consentBox.type = 'checkbox';
+    consentBox.checked = widget.consentToStore;
+    consentBox.addEventListener('change', onConsentChange);
+    const consentText = document.createElement('span');
+    consentText.textContent =
+      ' Remember this conversation. If ticked, your messages and the replies are stored on ' +
+      'our server for up to 90 days so the chat can continue after a reload. If unticked, ' +
+      'nothing is stored and the chat is lost when you close the page. Unticking deletes ' +
+      'anything already stored.';
+    consentLabel.appendChild(consentBox);
+    consentLabel.appendChild(consentText);
+    consentArea.appendChild(consentLabel);
+
     // Welcome message
     addSystemMessage('Hi! I\'m here to help you understand our services and get you started. What can I help with today?');
 
     widget.chatBox.appendChild(header);
     widget.chatBox.appendChild(widget.messagesDiv);
     widget.chatBox.appendChild(inputArea);
+    widget.chatBox.appendChild(consentArea);
 
     widget.container.appendChild(widget.chatBox);
     document.body.appendChild(widget.container);
@@ -210,6 +282,10 @@
       return;
     }
 
+    // History is captured BEFORE adding the new message, so it holds only
+    // earlier turns. Sent only when storage consent is off.
+    const history = widget.consentToStore ? [] : buildClientHistory();
+
     // Add user message
     addMessage('user', text);
     widget.inputField.value = '';
@@ -219,37 +295,24 @@
     addTypingIndicator();
 
     try {
+      const payload = { message: text, consent_to_store: widget.consentToStore === true };
+      if (!widget.consentToStore) {
+        payload.history = history;
+      }
       const response = await fetch(CONFIG.apiBase + '/chat.php', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          session_id: widget.sessionId,
-          consent_to_store: false,
-        }),
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
       });
 
-      if (!response.ok) {
-        throw new Error('API error: ' + response.status);
-      }
-
-      const data = await response.json();
+      // Read the JSON body even for 4xx/5xx so the server's safe message shows.
+      const data = await response.json().catch(() => ({}));
 
       removeTypingIndicator();
 
-      if (data.success && data.reply) {
+      if (response.ok && data.success && data.reply) {
         addMessage('assistant', data.reply);
-        // Sync session ID with server response (server may have used a fallback
-        // if our session_id was missing or malformed - keep client in sync so
-        // subsequent requests use the same session consistently)
-        if (data.session_id && data.session_id !== widget.sessionId) {
-          widget.sessionId = data.session_id;
-          try {
-            sessionStorage.setItem('mri_session_id', data.session_id);
-          } catch (e) {
-            // sessionStorage unavailable (private mode, etc) - continue in-memory only
-          }
-        }
       } else {
         addErrorMessage(data.error || 'No response. Please try again.');
       }

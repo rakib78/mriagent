@@ -20,6 +20,7 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
 
 require(__DIR__ . '/../lib/Config.php');
 require(__DIR__ . '/../lib/Cors.php');
+require(__DIR__ . '/../lib/KnowledgeLoader.php');
 
 try {
     $config = Config::load();
@@ -50,6 +51,15 @@ try {
     $pdo->query("SELECT 1");
 } catch (Exception $e) {
     error_log("health.php MySQL check failed: " . $e->getMessage());
+    $status = 'degraded';
+}
+
+// Knowledge files must exist, be readable, be valid, and sit outside the
+// web root - otherwise chat.php refuses to answer. Local file reads only.
+try {
+    (new KnowledgeLoader($config['knowledge']['dir']))->build_system_prompt();
+} catch (Knowledge_Exception $e) {
+    error_log("health.php knowledge check failed: " . $e->getMessage());
     $status = 'degraded';
 }
 

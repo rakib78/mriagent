@@ -15,40 +15,54 @@ owner-approved task.
 
 ## 1. Final deployment structure
 
-Upload exactly this, preserving structure, into `/public_html/staging/`:
+Two locations: code inside the staging web root, and private data
+outside it. `api/`, `lib/` and `config/` must be **siblings** — the code
+loads `__DIR__ . '/../lib/…'` from `api/`, and `lib/Config.php` loads
+`__DIR__ . '/../config/config-path.php'`. (The Round 3 version of this
+guide wrongly showed `lib/` and `config/` inside `api/`; that layout
+breaks every endpoint.)
+
+**A. Web root — upload into `/public_html/staging/`:**
 
 ```text
 public_html/staging/
 └── ai-consultant/
-    ├── widget.js
-    ├── widget.css
-    ├── widget-voice.js          (dormant — not referenced by widget.js; left in place, not deleted)
-    ├── widget-voice.css         (dormant, same reason)
-    └── api/
-        ├── chat.php             → POST https://staging.mrakibulislam.com/ai-consultant/api/chat.php
-        ├── capture-lead.php     → POST https://staging.mrakibulislam.com/ai-consultant/api/capture-lead.php
-        ├── health.php           → GET  https://staging.mrakibulislam.com/ai-consultant/api/health.php
-        ├── voice-token.php      (dormant — returns 403 while voice.enabled=false)
-        ├── lib/
-        │   ├── Config.php              (NEW — single config loader, all endpoints use this)
-        │   ├── Cors.php                (NEW — single CORS allowlist handler, all endpoints use this)
-        │   ├── OpenAIClient.php
-        │   ├── ConversationManager.php
-        │   ├── KnowledgeLoader.php
-        │   ├── LeadStore.php
-        │   ├── EmailNotifier.php
-        │   ├── RateLimiter.php
-        │   └── AuditLog.php
-        └── config/
-            └── config-path.php         (NOT a secret — a path string; see section 3)
+    ├── widget.js            ← from ai-consultant/
+    ├── widget.css           ← from ai-consultant/
+    ├── widget-voice.js      ← dormant, not referenced by widget.js
+    ├── widget-voice.css     ← dormant
+    ├── api/                 ← from backend/api/
+    │   ├── chat.php           POST /ai-consultant/api/chat.php
+    │   ├── capture-lead.php   POST /ai-consultant/api/capture-lead.php
+    │   ├── health.php         GET  /ai-consultant/api/health.php
+    │   └── voice-token.php    dormant: returns 403 while voice.enabled=false
+    ├── lib/                 ← from backend/lib/  (includes .htaccess: deny all)
+    │   ├── .htaccess
+    │   ├── Config.php  Cors.php  ChatService.php  ConversationManager.php
+    │   ├── KnowledgeLoader.php  OpenAIClient.php  RateLimiter.php
+    │   └── LeadStore.php  EmailNotifier.php  AuditLog.php
+    └── config/              ← from backend/config/ (includes .htaccess: deny all)
+        ├── .htaccess
+        └── config-path.php    a path string only, no secrets (section 3)
 ```
 
-`knowledge/` (facts.json, system-instructions.md) and `migrations/`
-(001-schema.sql) are not web-servable and don't need to be under
-`public_html` at all — see section 2 and 4. If you prefer to keep them
-alongside the code for simplicity, `ai-consultant/knowledge/` and
-`ai-consultant/migrations/` work too; `KnowledgeLoader.php` resolves its
-own path relative to itself either way (`__DIR__ . '/../../knowledge'`).
+**B. Private — outside `public_html`, e.g. `/home/<ACCOUNT>/mri-staging-data/`:**
+
+```text
+/home/<ACCOUNT>/
+├── config/
+│   └── mri-staging-secrets.php     ← real secrets, chmod 600 (section 3)
+└── mri-staging-data/
+    ├── knowledge/                  ← from knowledge/  (config: knowledge.dir)
+    │   ├── facts.json
+    │   └── system-instructions.md
+    ├── ratelimit/                  ← empty, writable by PHP (config: rate_limit.storage_dir)
+    └── repo/                       ← optional: full repo copy, ONLY to run the tests (section 16)
+```
+
+Do **not** upload `knowledge/`, `migrations/`, `tests/` or any `*.md`
+into `public_html`. `chat.php` refuses to answer if `knowledge.dir` is
+inside the web root.
 
 **Do not upload anything under `backend/api/config/secrets.php`-style
 paths from git** — there is no such tracked file; you create the real
@@ -67,7 +81,7 @@ invalid test key — connectivity is fine).
 ## 3. Configuration — single source of truth
 
 Every endpoint loads config through **`Config::load()`** (`backend/lib/Config.php`
-→ deployed as `ai-consultant/api/lib/Config.php`). This replaced four
+→ deployed as `ai-consultant/lib/Config.php`). This replaced four
 endpoints that had drifted onto two different, incompatible config paths
 (`chat.php`/`capture-lead.php` used one, `health.php`/`voice-token.php`
 used another) — see `DEPLOYMENT-AUDIT-ROUND3.md` for the full finding.
@@ -76,7 +90,7 @@ used another) — see `DEPLOYMENT-AUDIT-ROUND3.md` for the full finding.
 1. The `MRI_CONFIG_PATH` environment variable, if your PHP-FPM setup on
    Hostinger supports setting one (check hPanel → Advanced → PHP
    Configuration). Preferred if available — no tracked file to edit.
-2. Otherwise, the absolute path returned by `ai-consultant/api/config/config-path.php`.
+2. Otherwise, the absolute path returned by `ai-consultant/config/config-path.php`.
    **This file is not a secret** (it holds only a path string) and is
    safe to commit/upload as-is from git — but you must edit its return
    value once after upload to point at the real location on this server.
@@ -102,7 +116,7 @@ used another) — see `DEPLOYMENT-AUDIT-ROUND3.md` for the full finding.
    staging folder). Copy the contents of `backend/config/example-secrets.php`
    and fill in real values. Set permissions to `600`.
 
-3. **Edit `ai-consultant/api/config/config-path.php`** (after uploading
+3. **Edit `ai-consultant/config/config-path.php`** (after uploading
    it) so its `return` statement points at the file from step 2:
    ```php
    return '/home/<ACCOUNT>/config/mri-staging-secrets.php';
@@ -119,6 +133,22 @@ used another) — see `DEPLOYMENT-AUDIT-ROUND3.md` for the full finding.
    - `widget.enabled`
    - `voice.enabled` — **must be `false`** for this text-only MVP
    - `cors.allowed_origins` — must include `https://staging.mrakibulislam.com`
+   - `knowledge.dir` — absolute path to the folder with `facts.json` and
+     `system-instructions.md`, **outside** `public_html`
+     (e.g. `/home/<ACCOUNT>/mri-staging-data/knowledge`). Not a
+     `Config::load()` failure if wrong, but `chat.php` then refuses every
+     message with "temporarily unavailable" and `health.php` reports
+     `degraded` — there is no fallback prompt.
+
+   Optional:
+   - `rate_limit.chat_per_minute_ip`, `rate_limit.lead_per_minute_ip`
+     (default 3x the per-session limit)
+   - `rate_limit.storage_dir` — absolute, PHP-writable, outside
+     `public_html` (e.g. `/home/<ACCOUNT>/mri-staging-data/ratelimit`).
+     Recommended over the default system temp folder, which other
+     accounts' cleanup jobs or the host may empty.
+   - `retention.conversation_days` (default 90 — the widget's consent
+     text promises 90; change both together)
 
 5. **Staging email safety:** set `email.enabled = false` until you've
    verified lead capture works end-to-end and `email.to` points at a
@@ -157,18 +187,32 @@ version in hPanel if the migration fails on that one column.
    widget-voice.js, widget-voice.css).
 4. Inside `ai-consultant/`, create `api/` and upload this repo's
    `backend/api/*.php` files into it.
-5. Inside `api/`, create `lib/` and upload this repo's `backend/lib/*.php`
-   files into it.
-6. Inside `api/`, create `config/` and upload `backend/config/config-path.php`
-   (and optionally `example-secrets.php` for reference — never the real
-   secrets file, which doesn't exist in git).
-7. **Navigate ABOVE `public_html`** (to your account root) and create
-   `config/mri-staging-secrets.php` there directly in File Manager — do
-   not upload it from git, since it doesn't exist in git. Paste in the
-   filled-out contents of `example-secrets.php`.
-8. Edit `ai-consultant/api/config/config-path.php` to point at the file
-   from step 7 (see section 3, step 3).
+5. Inside `ai-consultant/` (next to `api/`, **not** inside it), create
+   `lib/` and upload this repo's `backend/lib/*.php` **and**
+   `backend/lib/.htaccess`. File Manager hides dot-files by default —
+   enable "Show hidden files" to confirm `.htaccess` arrived.
+6. Inside `ai-consultant/` (next to `api/`), create `config/` and upload
+   `backend/config/config-path.php` and `backend/config/.htaccess`. Do not
+   upload `example-secrets.php` into the web root.
+7. **Navigate ABOVE `public_html`** (to your account root) and create:
+   - `config/mri-staging-secrets.php` — create it directly in File
+     Manager (it doesn't exist in git); paste in the filled-out contents
+     of `example-secrets.php`; set permission 600.
+   - `mri-staging-data/knowledge/` — upload this repo's
+     `knowledge/facts.json` and `knowledge/system-instructions.md`.
+   - `mri-staging-data/ratelimit/` — empty folder.
+8. Edit `ai-consultant/config/config-path.php` to point at the secrets
+   file from step 7 (see section 3, step 3), and set `knowledge.dir` and
+   `rate_limit.storage_dir` in the secrets file to the folders from step 7.
 9. Create the staging MySQL database and run the migration (section 4).
+10. Check the deny rules work — both must return **403**, not 200:
+    ```bash
+    curl -s -o /dev/null -w "%{http_code}\n" https://staging.mrakibulislam.com/ai-consultant/lib/Config.php
+    curl -s -o /dev/null -w "%{http_code}\n" https://staging.mrakibulislam.com/ai-consultant/config/config-path.php
+    ```
+    (Even without `.htaccess` these files print nothing when requested —
+    they only define classes or return a value — but the deny rule keeps
+    it that way if a file is ever changed.)
 
 ## 6. Permissions
 
@@ -250,8 +294,10 @@ This endpoint deliberately does **not** call the OpenAI API (it used to —
 that was a real bug: the widget calls this on every page load, so every
 visitor was triggering a live, billed OpenAI request for nothing). It now
 only checks: config loaded with required keys present, and a cheap
-`SELECT 1` against MySQL. `"status":"degraded"` means MySQL is
-unreachable or the OpenAI key is empty in config — check `error_log` for
+`SELECT 1` against MySQL, plus that the knowledge files load from
+`knowledge.dir` (local file reads). `"status":"degraded"` means MySQL is
+unreachable, the knowledge files are missing/invalid/inside the web root,
+or the OpenAI key is empty in config — check `error_log` for
 specifics (never exposed in the response body itself).
 
 ## 12. Functional testing (widget, standalone on staging)
@@ -267,15 +313,24 @@ Create a throwaway test page at `public_html/staging/test.html`:
 ```
 Then open `https://staging.mrakibulislam.com/test.html` and:
 1. Confirm the launcher button appears, no console errors.
-2. Open chat, ask "What services do you offer?" — expect a grounded reply
-   referencing Shopify/Zendesk/HubSpot/AI automation, no vendor branding.
-3. Follow up "What's the pricing?" — expect the assistant to recall this
-   is a continuation of the same conversation (multi-turn context).
-4. Ask something timeline-related (e.g. "how long would a Shopify build
+2. Confirm the "Remember this conversation" box is **unticked** and its
+   explanation is readable before anything is sent.
+3. With the box unticked: ask "What services do you offer?", then "Which
+   of those fits a Shopify store?" — expect a context-aware second reply
+   (history sent from the page). Then confirm in phpMyAdmin that
+   `conversations` and `conversation_messages` are still **empty**.
+4. Tick the box, send two messages, reload the page, send a third —
+   expect the reply to follow on, and rows in both tables with
+   `consent_to_store = 1`.
+5. Untick the box — expect "Storage turned off…" and both tables' rows
+   for that conversation gone.
+6. Ask "What's the pricing?" — expect published ranges with the
+   "not a quote" caveat.
+7. Ask something timeline-related (e.g. "how long would a Shopify build
    take?") — expect it to defer to a discovery call, NOT cite "3 to 10
    weeks" (that figure is explicitly marked not-approved-for-AI-use in
    `knowledge/facts.json`; `KnowledgeLoader.php` filters it out).
-5. Submit a test lead through whatever lead-capture UI exists; confirm a
+8. Submit a test lead through whatever lead-capture UI exists; confirm a
    row appears in the staging `leads` table (`email.enabled=false` means
    no real email gets sent while testing).
 
@@ -284,10 +339,19 @@ Delete `test.html` once done (see section 17, Cleanup).
 ## 13. Security testing
 
 ```bash
-# Oversized request → expect 413
+# Oversized request (over 48 KB) → expect 413
 curl -s -o /dev/null -w "%{http_code}\n" -X POST \
-  -d "$(python3 -c "print('x'*6000)")" \
+  -d "$(python3 -c "print('x'*50000)")" \
   https://staging.mrakibulislam.com/ai-consultant/api/chat.php
+
+# Rate limit across cookieless requests (no cookie jar = new session each time).
+# With chat_per_minute=10 and chat_per_minute_ip=30, expect 429 to start
+# appearing after ~30 requests within a minute, even though no single
+# session ever reaches 10:
+for i in $(seq 1 35); do curl -s -o /dev/null -w "%{http_code} " -X POST \
+  -H "Content-Type: application/json" -d '{"message":"hi there","consent_to_store":false}' \
+  https://staging.mrakibulislam.com/ai-consultant/api/chat.php; done; echo
+# (Each 200 response is a real OpenAI call — this costs ~30 small requests.)
 
 # Malformed JSON → expect 400
 curl -s -X POST -d '{not valid json' \
@@ -342,37 +406,85 @@ touched. To roll back staging itself: delete/replace the uploaded
 `mri_staging` database. No DNS or production config is ever touched by
 this guide.
 
-## 16. Testing — what's actually been run vs not
+## 16. Testing
 
-**Honest limitation:** this development environment has no `php` binary
-and no running Docker daemon, so **no automated test below has actually
-been executed by any tool in this conversation.** Everything marked
-"implemented" was verified by manual, line-by-line source review only —
-not by running it. Run these for real on the staging server (or any box
-with PHP 8.3) before trusting this package:
+The development machine used for this package has **no PHP runtime**, so
+no PHP test has been executed yet. Only `node --check ai-consultant/widget.js`
+(a real JavaScript syntax check) has run. Run the PHP tests on Hostinger
+over SSH (hPanel → Advanced → SSH Access), from a full copy of the repo
+placed **outside** `public_html` (`/home/<ACCOUNT>/mri-staging-data/repo/`):
 
 ```bash
-# PHP syntax check — every file
-find backend -name "*.php" -exec php -l {} \;
+cd ~/mri-staging-data/repo
+php -v                                   # expect 8.3.x
+php -m | grep -i -E "pdo_sqlite|sqlite"  # unit tests' DB part needs pdo_sqlite
 
-# Structural test suite (checks code presence/shape, not live behavior)
+# 1. Syntax check: every PHP file must print "No syntax errors detected"
+find backend tests -name "*.php" -print0 | xargs -0 -n1 php -l
+
+# 2. Behavioural unit tests (in-memory SQLite + fake AI; no MySQL, no OpenAI, no real data)
+php tests/unit-tests.php
+
+# 3. Older source-shape checks (inspect code text; NOT behaviour)
 php tests/test-executable.php
+php tests/test-conversation.php
 ```
 
-| Area | Status |
-|---|---|
-| PHP syntax (`php -l`) | **NOT RUN** — no PHP available here; run on staging/any PHP 8.3 box |
-| `tests/test-executable.php` structural checks | **NOT RUN** — written and manually reviewed, not executed |
-| Config loading via `Config::load()` | **NOT RUN** — requires real PHP + a real/fake secrets file |
-| Knowledge base loads (facts.json + system-instructions.md) | **NOT RUN** (behaviorally) — JSON validity checked with Python, PHP loading path not executed |
-| Multi-turn conversation via live OpenAI | **NOT RUN** — requires a real API key |
-| Pricing / timeline-approval responses | **NOT RUN** — requires a live OpenAI call |
-| Lead storage + email gate | **NOT RUN** — requires MySQL |
-| Rate limiting under concurrent requests | **NOT RUN** — requires a live PHP server; also see section 18 limitation |
-| CORS allowlist behavior | **NOT RUN** — requires a live PHP server |
-| Health endpoint (no live OpenAI call) | **NOT RUN** (live) — confirmed by reading the code that no OpenAI call is made |
+`tests/unit-tests.php` prints PASSED / FAILED / NOT RUN per test and exits
+non-zero on any failure. It covers: consent false stores nothing; consent
+true stores; no history read without consent; latest 10 in order; invalid
+roles rejected; forget deletes; retention cleanup; knowledge missing,
+invalid, unreadable, relative, inside vs outside the web root; approved
+pricing included; unapproved pricing, timelines and case-study figures
+excluded; rate limiting across separate sessions; `X-Forwarded-For`
+ignored; file locking with 8 concurrent processes. A test whose
+requirement is missing (e.g. `pdo_sqlite`, `proc_open`, or running as
+root for the unreadable-file test) shows **NOT RUN**, never PASSED.
 
-Do not report any of the above as "passed" until you've actually run it.
+If SSH isn't available on your plan, run the same commands on any
+computer with PHP 8.3 CLI; nothing in these tests needs Hostinger.
+
+**Only on Hostinger (live, after upload):** section 11 (health), section 12
+(widget, consent, multi-turn, pricing, timelines, leads), section 13
+(security, CORS, rate limit over HTTP), and the `.htaccess` 403 check in
+section 5 step 10.
+
+## Privacy and consent — what is stored, when, for how long
+
+| Data | When | Where | Kept for |
+|---|---|---|---|
+| Chat messages and replies | **Only** if the visitor ticks "Remember this conversation" (unticked by default) | `conversation_messages` (MySQL) | Deleted 90 days after the last message (opportunistic cleanup on about 1 in 100 consented requests), or **immediately** when the visitor unticks the box |
+| Conversation record | Same as above, created on the first stored message | `conversations`, `consent_to_store = 1` | Same as above |
+| Chat without consent | Never stored. The page keeps the conversation in browser memory and sends the last 10 turns with each message; the server uses them for that one reply and discards them | — | Lost when the page closes |
+| Consent choice | When ticked | Browser `sessionStorage` (this tab only) | Until the tab closes |
+| Conversation link | When consent is given | PHP session (server-side session file, keyed by the session cookie) | PHP session lifetime |
+| Audit log: action, message length, consent flag, IP address, PHP session id, time (no message text) | Every chat request, consent or not | `audit_logs` | **No automatic deletion yet** — see limitations |
+| Rate-limit counters: hashed IP + timestamps | Every chat/lead request | `rate_limit.storage_dir` files | Overwritten; entries older than 60 s ignored and dropped on the next write |
+| Leads (name, email, company, problem) | Only when the visitor submits the lead form with its consent box | `leads` | `retention.lead_months` (12) — cleanup function exists but is not scheduled yet |
+| Messages sent to OpenAI | Every chat request (message + up to 10 prior turns + system prompt) | OpenAI API | Per OpenAI's API data policy, outside this app's control |
+
+## 18. Rate limiting on shared hosting
+
+`RateLimiter.php` enforces two independent 60-second windows on every
+request: per PHP session (`chat_per_minute`) **and** per client IP
+(`chat_per_minute_ip`, default 3x). The earlier version only checked the
+IP after the session limit was hit, so a client that dropped cookies
+(a new session each request) bypassed it entirely; the unit tests cover
+this case.
+
+Limitations:
+- **Client IP is `REMOTE_ADDR` only.** `X-Forwarded-For` is never trusted.
+  If a CDN or proxy (e.g. Hostinger CDN or Cloudflare) is enabled in front
+  of staging, `REMOTE_ADDR` may be the proxy's address, and all visitors
+  would share one IP bucket. Check by comparing `REMOTE_ADDR` in a test
+  log with your own IP; if they differ, keep the CDN off for this
+  subdomain or raise `chat_per_minute_ip`.
+- **Shared networks** (offices, mobile carriers) share one IP bucket; the
+  3x default is a compromise.
+- **Fails open** if the storage folder can't be created or locked (logged
+  to `error_log`), so the site keeps working.
+- File-based: one small file per IP and action. Old files are not swept;
+  they're tiny, but empty `rate_limit.storage_dir` occasionally.
 
 ## 17. Cleanup of temporary diagnostic files
 
@@ -380,19 +492,6 @@ Before considering staging "done": delete `test.html` (section 12) and
 any ad-hoc debug scripts you created directly on the server (not tracked
 in git) once testing is complete. Do not leave diagnostic endpoints that
 expose config state, phpinfo(), or verbose errors reachable publicly.
-
-## 18. Known limitation — rate limiting on shared hosting
-
-`RateLimiter.php` uses PHP sessions plus a file-based per-IP fallback in
-`sys_get_temp_dir()`. This works for a single-visitor MVP load but has
-two shared-hosting caveats, documented rather than silently assumed away:
-- The temp directory can be cleared by the host at any time, resetting
-  counters early (fails open, not closed — acceptable for an MVP).
-- No file locking is used, so under genuinely concurrent requests from
-  the same IP there's a small race window where the count could
-  under-count by one or two requests. Not a security-critical gap for a
-  rate limiter whose purpose is abuse-dampening, not a hard quota, but
-  don't rely on it as an exact limit.
 
 ## Knowledge Approval Status (read before enabling pricing/timeline answers)
 
@@ -402,7 +501,8 @@ two shared-hosting caveats, documented rather than silently assumed away:
 ```
 - **Pricing:** marked `"...Approved for AI disclosure by owner 2026-11-20..."` → AI may disclose ranges with caveats.
 - **Timelines:** marked `"PUBLISHED ON SITE BUT NOT YET APPROVED FOR AI USE..."` → `KnowledgeLoader.php` excludes these from the system prompt; the AI defers timeline questions to a discovery call instead.
-- **Case-study figures** (e.g. "85% average sales lift"): may be cited only as "published on the site for a specific engagement," never as a guarantee.
+- **Case-study figures** (e.g. "85% average sales lift"): not included in the prompt at all, and the prompt tells the assistant not to quote figures, because "Confirm which case-study figures may be quoted" is still pending.
+- Approval is read with a strict rule (`KnowledgeLoader::is_approved_for_ai`): the status must say "approved for AI" and must not say "not approved" / "not yet approved". A plain substring check would have treated "NOT YET APPROVED" as approved.
 
 Resolve `facts.json`'s `owner_confirmations_needed` list before promoting
 any of this to production use; `KnowledgeLoader.php` reads the status
@@ -417,5 +517,5 @@ change.
 
 ---
 
-**Last updated:** Nov 29, 2026 — Round 3 (staging architecture + config/CORS consolidation)
+**Last updated:** Nov 29, 2026 — Round 4 (consent model, knowledge outside web root, rate limiting, corrected folder layout)
 **MVP version:** Text-only (voice disabled)

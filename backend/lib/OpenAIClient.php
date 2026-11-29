@@ -13,21 +13,21 @@ class OpenAIClient {
     private $temperature;
     private $system_prompt;
 
-    public function __construct($config) {
+    /**
+     * $system_prompt must come from KnowledgeLoader::build_system_prompt().
+     * The client no longer loads knowledge itself: that path used to fall
+     * back to a hardcoded prompt when the knowledge files were missing,
+     * which let the assistant answer without the approved facts.
+     */
+    public function __construct($config, $system_prompt) {
+        if (!is_string($system_prompt) || trim($system_prompt) === '') {
+            throw new InvalidArgumentException('OpenAIClient requires a non-empty system prompt');
+        }
         $this->api_key = $config['openai']['api_key'] ?? null;
         $this->model = $config['openai']['model'] ?? 'gpt-4o-mini';
         $this->max_tokens = $config['openai']['max_tokens'] ?? 500;
         $this->temperature = $config['openai']['temperature'] ?? 0.7;
-
-        // Load system instructions from facts.json
-        $this->system_prompt = $this->load_system_prompt();
-    }
-
-    private function load_system_prompt() {
-        // Load the actual grounded knowledge and system instructions
-        require_once(__DIR__ . '/KnowledgeLoader.php');
-        $loader = new KnowledgeLoader();
-        return $loader->build_system_prompt();
+        $this->system_prompt = $system_prompt;
     }
 
     /**

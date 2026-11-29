@@ -49,6 +49,7 @@ class Config {
         'widget' => ['enabled'],
         'voice' => ['enabled'],
         'cors' => ['allowed_origins'],
+        'knowledge' => ['dir'],
     ];
 
     /**

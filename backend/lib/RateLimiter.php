@@ -2,84 +2,130 @@
 /**
  * RateLimiter.php
  *
- * Session-based rate limiting with IP fallback.
- * Prevents repeated abuse; a bot dropping cookies still hits the IP limit.
+ * Two independent sliding 60-second windows, BOTH always enforced:
+ *   1. per PHP session  ($_SESSION)          limit = rate_limit[<action>]
+ *   2. per client IP    (locked file on disk) limit = rate_limit[<action>_ip]
+ *                                             (default: 3 x the session limit,
+ *                                              so a shared office NAT isn't
+ *                                              locked out by one busy user)
+ *
+ * Previous bug: the IP check only ran AFTER the session limit was hit. A
+ * client that drops cookies gets a new, empty session on every request,
+ * so the session limit was never reached and the IP limit never ran.
+ *
+ * Client IP comes ONLY from $_SERVER['REMOTE_ADDR']. X-Forwarded-For and
+ * similar headers are never read: they are set by the client and can be
+ * forged. If Hostinger's CDN/proxy is enabled in front of the site,
+ * REMOTE_ADDR may be the proxy's address and every visitor would share one
+ * IP bucket - see the deployment guide's rate-limiting section.
+ *
+ * Storage: one small JSON file per (IP, action) under rate_limit[storage_dir]
+ * (default: <system temp>/mri-ratelimit). Read-modify-write is done under
+ * flock(LOCK_EX), so concurrent PHP workers can't both read the same count
+ * and both slip under the limit.
  */
 
 class RateLimiter {
     private $limits;
-
-    public function __construct($limits) {
-        $this->limits = $limits;
-    }
+    private $storage_dir;
+    private $ip;
+    private $session;
 
     /**
-     * Check if an action is allowed.
-     * Returns true if OK, false if rate-limited.
+     * @param array $limits  config['rate_limit']
+     * @param array $options test hooks: 'ip' (string), 'storage_dir' (string)
      */
-    public function check($action) {
-        $limit = $this->limits[$action] ?? null;
-        if (!$limit) {
-            return true; // No limit defined
-        }
+    public function __construct($limits, $options = []) {
+        $this->limits = is_array($limits) ? $limits : [];
+        $this->storage_dir = $options['storage_dir']
+            ?? ($this->limits['storage_dir'] ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mri-ratelimit'));
+        $this->ip = $options['ip'] ?? ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
 
-        // Session-based: count requests in this session in the past minute.
-        // Guarded: every caller (chat.php, capture-lead.php, voice-token.php)
-        // already calls session_start() itself before reaching here: calling
-        // it again unconditionally emits a PHP notice under PHP 8.3's
-        // stricter warnings. Only start one if none is active yet (keeps
-        // this class usable standalone too, e.g. from a test).
-        if (session_status() === PHP_SESSION_NONE) {
+        // Web requests: use the PHP session (endpoints normally start it
+        // already). CLI (tests): never start one; tests inject a store via
+        // use_session_store().
+        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
             session_start();
         }
-        $key = "rl_" . $action;
-        $now = time();
-
-        if (!isset($_SESSION[$key])) {
-            $_SESSION[$key] = [];
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            $this->session = &$_SESSION;
+        } else {
+            $this->session = [];
         }
-
-        // Remove old entries (older than 60 sec)
-        $_SESSION[$key] = array_filter($_SESSION[$key], fn($t) => ($now - $t) < 60);
-
-        if (count($_SESSION[$key]) >= $limit) {
-            // Session limit hit; check IP as fallback
-            if (!$this->check_ip($action, $limit)) {
-                return false; // Both limits exceeded
-            }
-        }
-
-        // Record this request
-        $_SESSION[$key][] = $now;
-
-        return true;
     }
 
-    private function check_ip($action, $limit) {
-        // Simple IP-based tracking in a file (Hostinger safe).
-        // In production, use Redis or Memcached if available.
-        $dir = sys_get_temp_dir() . '/mri-ratelimit';
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0700);
-        }
+    /** Tests: replace the session store (simulates a different or cookieless visitor). */
+    public function use_session_store(array &$store) {
+        $this->session = &$store;
+    }
 
-        $file = $dir . '/' . md5($_SERVER['REMOTE_ADDR'] . $action);
+    /** Returns true if allowed (and records the request), false if limited. */
+    public function check($action) {
+        $limit = (int)($this->limits[$action] ?? 0);
+        if ($limit <= 0) {
+            return true; // no limit configured for this action
+        }
+        $ip_limit = (int)($this->limits[$action . '_ip'] ?? ($limit * 3));
         $now = time();
 
-        $data = [];
-        if (file_exists($file)) {
-            $data = json_decode(file_get_contents($file), true) ?? [];
-            $data = array_filter($data, fn($t) => ($now - $t) < 60);
-        }
-
-        if (count($data) >= $limit) {
+        // 1. Session window (checked, not yet recorded)
+        $key = 'rl_' . $action;
+        $times = isset($this->session[$key]) && is_array($this->session[$key]) ? $this->session[$key] : [];
+        $times = array_values(array_filter($times, fn($t) => ($now - $t) < 60));
+        if (count($times) >= $limit) {
+            $this->session[$key] = $times;
             return false;
         }
 
-        $data[] = $now;
-        file_put_contents($file, json_encode($data));
+        // 2. IP window - always checked, atomically recorded if allowed
+        if (!$this->check_and_record_ip($action, $ip_limit, $now)) {
+            $this->session[$key] = $times;
+            return false;
+        }
 
+        $times[] = $now;
+        $this->session[$key] = $times;
         return true;
+    }
+
+    private function check_and_record_ip($action, $ip_limit, $now) {
+        if (!is_dir($this->storage_dir) && !@mkdir($this->storage_dir, 0700, true) && !is_dir($this->storage_dir)) {
+            // Fail open on storage problems so the site keeps working, but log it.
+            error_log("RateLimiter: cannot create storage dir; IP limiting disabled for this request");
+            return true;
+        }
+
+        $file = $this->storage_dir . DIRECTORY_SEPARATOR . hash('sha256', $this->ip . '|' . $action) . '.json';
+        $fh = @fopen($file, 'c+');
+        if (!$fh) {
+            error_log("RateLimiter: cannot open IP bucket file; IP limiting disabled for this request");
+            return true;
+        }
+
+        try {
+            if (!flock($fh, LOCK_EX)) {
+                error_log("RateLimiter: flock failed; IP limiting disabled for this request");
+                return true;
+            }
+            $raw = stream_get_contents($fh);
+            $times = json_decode($raw === false ? '' : $raw, true);
+            $times = is_array($times) ? $times : [];
+            $times = array_values(array_filter($times, fn($t) => is_int($t) && ($now - $t) < 60));
+
+            if (count($times) >= $ip_limit) {
+                return false;
+            }
+
+            $times[] = $now;
+            ftruncate($fh, 0);
+            rewind($fh);
+            fwrite($fh, json_encode($times));
+            fflush($fh);
+            return true;
+        } finally {
+            flock($fh, LOCK_UN);
+            fclose($fh);
+        }
     }
 }
 ?>
