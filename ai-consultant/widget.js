@@ -72,13 +72,15 @@
 
   /**
    * Consent model (must match backend/lib/ChatService.php):
-   * - Unticked (default): nothing is stored on the server. This tab keeps
-   *   the conversation in memory and sends the last 10 turns with each
-   *   message so the assistant can follow the conversation. Closing or
-   *   reloading the page loses it.
-   * - Ticked: the server stores the conversation (up to 90 days) so it
-   *   can continue after a reload in this browser session.
-   * - Unticking: the server deletes what it stored for this session.
+   * - Unticked (default): message text is not saved on the server. This
+   *   tab keeps the conversation in memory and sends the last 10 turns
+   *   with each message so the assistant can follow the conversation.
+   *   Closing or reloading the page loses it.
+   * - Ticked: the server saves the conversation; it is deleted 90 days
+   *   after the last message.
+   * - Unticking: the server deletes the saved conversation.
+   * - Always: messages go to OpenAI; the server keeps an audit log row per
+   *   request (IP, time, message length - no text) for 30 days.
    */
   function readStoredConsent() {
     try {
@@ -114,7 +116,7 @@
         });
         const data = await response.json().catch(() => ({}));
         if (data.success) {
-          addSystemMessage('Storage turned off. Anything stored for this conversation has been deleted.');
+          addSystemMessage('Saving turned off. The saved conversation has been deleted, and new messages will not be saved.');
         } else {
           addErrorMessage('Could not confirm deletion of the stored conversation.');
         }
@@ -206,11 +208,14 @@
     consentBox.checked = widget.consentToStore;
     consentBox.addEventListener('change', onConsentChange);
     const consentText = document.createElement('span');
+    // Keep the numbers in sync with config['retention'] (conversation_days, audit_days).
     consentText.textContent =
-      ' Remember this conversation. If ticked, your messages and the replies are stored on ' +
-      'our server for up to 90 days so the chat can continue after a reload. If unticked, ' +
-      'nothing is stored and the chat is lost when you close the page. Unticking deletes ' +
-      'anything already stored.';
+      ' Save this conversation. Ticked: your messages and the replies are saved on our ' +
+      'server and deleted 90 days after your last message, so the chat can continue after ' +
+      'a reload. Unticking deletes the saved conversation. Unticked: your messages are not ' +
+      'saved and the chat is lost when you close the page. Either way, your messages are ' +
+      'sent to OpenAI to generate replies, and we keep a security log (IP address and time, ' +
+      'no message text) for 30 days.';
     consentLabel.appendChild(consentBox);
     consentLabel.appendChild(consentText);
     consentArea.appendChild(consentLabel);

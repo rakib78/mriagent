@@ -74,8 +74,12 @@ return [
         'lead_months' => 12,
         // Stored conversations (consent given) are deleted this many days
         // after their last message. Must match the 90 days the widget's
-        // consent text promises.
+        // consent text states.
         'conversation_days' => 90,
+        // Audit-log rows (IP, time, action, message length - no message
+        // text) are deleted after this many days. Must match the 30 days
+        // the widget's consent text states.
+        'audit_days' => 30,
     ],
     'widget' => [
         'enabled' => true,

@@ -37,8 +37,12 @@ class RateLimiter {
      */
     public function __construct($limits, $options = []) {
         $this->limits = is_array($limits) ? $limits : [];
-        $this->storage_dir = $options['storage_dir']
-            ?? ($this->limits['storage_dir'] ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mri-ratelimit'));
+        // Empty or missing -> default folder (an empty string used to make
+        // mkdir() fail, which silently switched IP limiting off).
+        $dir = $options['storage_dir'] ?? ($this->limits['storage_dir'] ?? '');
+        $this->storage_dir = (is_string($dir) && $dir !== '')
+            ? $dir
+            : sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mri-ratelimit';
         $this->ip = $options['ip'] ?? ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
 
         // Web requests: use the PHP session (endpoints normally start it

@@ -64,7 +64,7 @@ Add these lines just before it:
 - **Multi-turn context, consent-based storage:** by default nothing is
   stored on the server; the page keeps the conversation in memory and
   sends the last 10 turns with each message. Only if the visitor ticks
-  "Remember this conversation" does the backend store messages in MySQL
+  "Save this conversation" does the backend store messages in MySQL
   (up to 90 days); unticking deletes them. See "Privacy and consent" in
   `DEPLOYMENT-HOSTINGER.md`.
 - **Captures leads:** a separate `/ai-consultant/api/capture-lead.php`

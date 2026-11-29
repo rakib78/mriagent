@@ -20,6 +20,8 @@ require __DIR__ . '/../backend/lib/ConversationManager.php';
 require __DIR__ . '/../backend/lib/ChatService.php';
 require __DIR__ . '/../backend/lib/KnowledgeLoader.php';
 require __DIR__ . '/../backend/lib/RateLimiter.php';
+require __DIR__ . '/../backend/lib/AuditLog.php';
+require __DIR__ . '/../backend/lib/Retention.php';
 
 $results = ['PASSED' => 0, 'FAILED' => 0, 'NOT RUN' => 0];
 
@@ -71,6 +73,11 @@ function sqlite_db() {
         role TEXT NOT NULL, content TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (session_id) REFERENCES conversations(session_id) ON DELETE CASCADE)");
+    $pdo->exec("CREATE TABLE audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        action TEXT NOT NULL, email_hash TEXT, ip TEXT, session_id TEXT,
+        details TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
     return $pdo;
 }
 function row_count($pdo, $table) {
@@ -166,6 +173,30 @@ if (!extension_loaded('pdo_sqlite')) {
     $deleted = ConversationManager::cleanup_expired($pdo, 90);
     check('retention cleanup removes only expired conversations',
         $deleted === 1 && row_count($pdo, 'conversations') === 1 && row_count($pdo, 'conversation_messages') === 1);
+
+    // Audit log: no raw email, retention
+    $pdo = sqlite_db();
+    $audit = new AuditLog($pdo);
+    $audit->log('lead_capture', ['success' => true, 'email' => 'visitor@example.com']);
+    $row = $pdo->query("SELECT email_hash, details FROM audit_logs")->fetch(PDO::FETCH_ASSOC);
+    check('audit log never stores the raw email (hash only)',
+        strpos($row['details'], 'visitor@example.com') === false && strlen((string)$row['email_hash']) === 64);
+    $pdo->exec("INSERT INTO audit_logs (action, created_at) VALUES ('old', '2000-01-01 00:00:00')");
+    $deleted = AuditLog::cleanup_expired($pdo, 30);
+    check('audit retention removes only rows older than 30 days', $deleted === 1 && row_count($pdo, 'audit_logs') === 1);
+
+    // Retention runner: runs, then skips within the hour, then runs again later
+    $pdo = sqlite_db();
+    $ret_cfg = ['rate_limit' => ['storage_dir' => tmpdir('mri-ret-')], 'retention' => ['conversation_days' => 90, 'audit_days' => 30]];
+    $pdo->exec("INSERT INTO audit_logs (action, created_at) VALUES ('old', '2000-01-01 00:00:00')");
+    $t = time();
+    $first = Retention::run_if_due($pdo, $ret_cfg, $t);
+    $pdo->exec("INSERT INTO audit_logs (action, created_at) VALUES ('old', '2000-01-01 00:00:00')");
+    $second = Retention::run_if_due($pdo, $ret_cfg, $t + 60);
+    $after_skip = row_count($pdo, 'audit_logs');
+    $third = Retention::run_if_due($pdo, $ret_cfg, $t + 3601);
+    check('retention runs at most once an hour', $first === true && $second === false && $after_skip === 1
+        && $third === true && row_count($pdo, 'audit_logs') === 0);
 }
 
 echo "\n== Knowledge loading ==\n";
@@ -245,6 +276,13 @@ $fresh = [];
 $other = new RateLimiter($limits, ['ip' => '198.51.100.3', 'storage_dir' => $rl_dir]);
 $other->use_session_store($fresh);
 check('a different IP has its own bucket', $other->check('chat_per_minute') === true);
+
+$empty_dir_limiter = new RateLimiter(['chat_per_minute' => 1, 'chat_per_minute_ip' => 1, 'storage_dir' => ''], ['ip' => '198.51.100.9']);
+$s1 = []; $empty_dir_limiter->use_session_store($s1);
+$first_ok = $empty_dir_limiter->check('chat_per_minute');
+$s2 = []; $empty_dir_limiter->use_session_store($s2);
+check('empty storage_dir falls back to default folder (IP limit still enforced)', $first_ok === true && $empty_dir_limiter->check('chat_per_minute') === false);
+@unlink(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mri-ratelimit' . DIRECTORY_SEPARATOR . hash('sha256', '198.51.100.9|chat_per_minute') . '.json');
 
 $_SERVER['HTTP_X_FORWARDED_FOR'] = '10.9.9.9';
 $_SERVER['REMOTE_ADDR'] = '198.51.100.2';

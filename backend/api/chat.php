@@ -37,6 +37,7 @@ require(__DIR__ . '/../lib/RateLimiter.php');
 require(__DIR__ . '/../lib/AuditLog.php');
 require(__DIR__ . '/../lib/ConversationManager.php');
 require(__DIR__ . '/../lib/ChatService.php');
+require(__DIR__ . '/../lib/Retention.php');
 
 try {
     $config = Config::load();
@@ -158,6 +159,9 @@ $pdo = chat_connect_db($config);
 $audit = new AuditLog($pdo);
 $audit->log('chat_message', ['message_length' => strlen($message), 'consent_to_store' => $consent]);
 
+// Delete expired conversations and audit rows (at most once an hour).
+Retention::run_if_due($pdo, $config);
+
 // ── Knowledge must load, or we refuse rather than answer ungrounded ──
 try {
     $loader = new KnowledgeLoader($config['knowledge']['dir']);
@@ -176,11 +180,6 @@ if ($consent) {
         $_SESSION['mri_conversation_id'] = ConversationManager::new_conversation_id();
     }
     $conv = new ConversationManager($pdo, $_SESSION['mri_conversation_id']);
-
-    // Opportunistic retention cleanup (~1 in 100 consented requests).
-    if (random_int(1, 100) === 1) {
-        ConversationManager::cleanup_expired($pdo, $config['retention']['conversation_days'] ?? 90);
-    }
 }
 
 $service = new ChatService($client);

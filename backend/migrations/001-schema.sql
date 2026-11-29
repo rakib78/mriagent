@@ -3,7 +3,7 @@
 --
 -- Consent model (see backend/lib/ChatService.php):
 --   conversations / conversation_messages are written ONLY when the visitor
---   ticks "Remember this conversation" in the widget (consent_to_store=true).
+--   ticks "Save this conversation" in the widget (consent_to_store=true).
 --   Without consent, chat.php never reads or writes these two tables.
 --   Rows are therefore always created with consent_to_store = 1.
 --   `session_id` holds a server-generated conversation id (32 hex chars,

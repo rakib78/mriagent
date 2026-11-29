@@ -13,7 +13,7 @@
  *     types, lengths, count) and passes it to OpenAI for this one
  *     request only, then forgets it.
  *
- * consent = true (visitor ticked "Remember this conversation"):
+ * consent = true (visitor ticked "Save this conversation"):
  *   - The last 10 messages are read from MySQL (ConversationManager),
  *     keyed on a server-generated conversation ID held in the PHP
  *     session. Browser-supplied `history` is ignored.

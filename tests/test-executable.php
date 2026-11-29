@@ -69,7 +69,7 @@ test("KnowledgeLoader has no Claude branding", strpos($knowledge_content, 'power
 $email_content = file_get_contents(__DIR__ . '/../backend/lib/EmailNotifier.php');
 test("EmailNotifier sanitizes emails", strpos($email_content, 'sanitize_email') !== false);
 test("EmailNotifier uses config['email']", strpos($email_content, "['email']") !== false);
-test("EmailNotifier has no 24-hour promise", strpos($email_content, 'will respond soon') !== false);
+test("EmailNotifier has no 24-hour promise", !preg_match('/24\s*hours?/i', $email_content) && strpos($email_content, 'respond soon') !== false);
 
 $cm_content = file_get_contents(__DIR__ . '/../backend/lib/ConversationManager.php');
 test("ConversationManager ensures conversation exists before insert (FK)", strpos($cm_content, 'ensure_conversation_exists') !== false);

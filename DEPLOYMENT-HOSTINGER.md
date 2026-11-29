@@ -313,7 +313,7 @@ Create a throwaway test page at `public_html/staging/test.html`:
 ```
 Then open `https://staging.mrakibulislam.com/test.html` and:
 1. Confirm the launcher button appears, no console errors.
-2. Confirm the "Remember this conversation" box is **unticked** and its
+2. Confirm the "Save this conversation" box is **unticked** and its
    explanation is readable before anything is sent.
 3. With the box unticked: ask "What services do you offer?", then "Which
    of those fits a Shopify store?" — expect a context-aware second reply
@@ -322,7 +322,7 @@ Then open `https://staging.mrakibulislam.com/test.html` and:
 4. Tick the box, send two messages, reload the page, send a third —
    expect the reply to follow on, and rows in both tables with
    `consent_to_store = 1`.
-5. Untick the box — expect "Storage turned off…" and both tables' rows
+5. Untick the box — expect "Saving turned off…" and both tables' rows
    for that conversation gone.
 6. Ask "What's the pricing?" — expect published ranges with the
    "not a quote" caveat.
@@ -408,10 +408,23 @@ this guide.
 
 ## 16. Testing
 
-The development machine used for this package has **no PHP runtime**, so
-no PHP test has been executed yet. Only `node --check ai-consultant/widget.js`
-(a real JavaScript syntax check) has run. Run the PHP tests on Hostinger
-over SSH (hPanel → Advanced → SSH Access), from a full copy of the repo
+**Already run locally (2026-11-29)** with the official PHP 8.3.37 Windows
+build (same version as staging; zip SHA-256 checked against windows.php.net):
+
+| Check | Result |
+|---|---|
+| `php -l` on all 21 PHP files in `backend/` and `tests/` | 0 syntax errors |
+| `tests/unit-tests.php` | 44 PASSED, 0 FAILED, 1 NOT RUN (unreadable-file test needs Linux) |
+| Locking test validity | With `flock()` removed in a scratch copy, 40 of 40 concurrent requests got through (limit 10); with it, exactly 10 |
+| `tests/test-executable.php` | 81 passed, 0 failed (one check fixed: it looked for wording the email never used) |
+| `tests/test-conversation.php` | all passed |
+| `node --check ai-consultant/widget.js` | OK |
+| Endpoints via PHP's built-in server, placeholder config, no database | 405 for GET; staging origin allowed, other origins get no CORS header; 413 for 50 KB; 400 bad JSON; 422 wrong types; voice-token 403; lead without consent 422; generic 500 when DB down; health `degraded`; IP limit returned 429 after 5 cookieless requests |
+
+Not covered locally: anything needing MySQL, OpenAI or the Hostinger
+server (see "Only on Hostinger" below).
+
+Re-run on Hostinger to confirm the server's own PHP build. Use SSH (hPanel → Advanced → SSH Access), from a full copy of the repo
 placed **outside** `public_html` (`/home/<ACCOUNT>/mri-staging-data/repo/`):
 
 ```bash
@@ -453,15 +466,26 @@ section 5 step 10.
 
 | Data | When | Where | Kept for |
 |---|---|---|---|
-| Chat messages and replies | **Only** if the visitor ticks "Remember this conversation" (unticked by default) | `conversation_messages` (MySQL) | Deleted 90 days after the last message (opportunistic cleanup on about 1 in 100 consented requests), or **immediately** when the visitor unticks the box |
+| Chat messages and replies | **Only** if the visitor ticks "Save this conversation" (unticked by default) | `conversation_messages` (MySQL) | Deleted 90 days after the last message (`retention.conversation_days`), or **immediately** when the visitor unticks the box |
 | Conversation record | Same as above, created on the first stored message | `conversations`, `consent_to_store = 1` | Same as above |
 | Chat without consent | Never stored. The page keeps the conversation in browser memory and sends the last 10 turns with each message; the server uses them for that one reply and discards them | — | Lost when the page closes |
 | Consent choice | When ticked | Browser `sessionStorage` (this tab only) | Until the tab closes |
 | Conversation link | When consent is given | PHP session (server-side session file, keyed by the session cookie) | PHP session lifetime |
-| Audit log: action, message length, consent flag, IP address, PHP session id, time (no message text) | Every chat request, consent or not | `audit_logs` | **No automatic deletion yet** — see limitations |
+| Audit log: action, message length, consent flag, IP address, PHP session id, time (no message text; lead emails only as a SHA-256 hash) | Every chat request and lead submission, consent or not | `audit_logs` | Deleted after 30 days (`retention.audit_days`) |
 | Rate-limit counters: hashed IP + timestamps | Every chat/lead request | `rate_limit.storage_dir` files | Overwritten; entries older than 60 s ignored and dropped on the next write |
 | Leads (name, email, company, problem) | Only when the visitor submits the lead form with its consent box | `leads` | `retention.lead_months` (12) — cleanup function exists but is not scheduled yet |
 | Messages sent to OpenAI | Every chat request (message + up to 10 prior turns + system prompt) | OpenAI API | Per OpenAI's API data policy, outside this app's control |
+
+**How retention runs:** `Retention::run_if_due()` (in `chat.php`) deletes
+expired conversations and audit rows at most once an hour, on the first
+chat request after the hour is up. If the site gets no chat traffic,
+nothing runs, so rows can outlive their period on a completely quiet
+site. Lead retention (`retention.lead_months`) is **not** scheduled yet.
+
+**Visitor-facing text:** the consent checkbox text in `widget.js` states
+"90 days" and "30 days". If you change `retention.conversation_days` or
+`retention.audit_days`, change that text too. Your site's privacy policy
+should say the same things; that page is outside this repo.
 
 ## 18. Rate limiting on shared hosting
 
