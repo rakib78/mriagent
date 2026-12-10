@@ -1,0 +1,2 @@
+# The cleanup script refuses non-CLI requests itself; this is a second layer.
+Require all denied

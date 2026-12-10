@@ -80,7 +80,8 @@
    *   after the last message.
    * - Unticking: the server deletes the saved conversation.
    * - Always: messages go to OpenAI; the server keeps an audit log row per
-   *   request (IP, time, message length - no text) for 30 days.
+   *   request for 30 days: IP address, PHP session id, action, message length,
+   *   consent flag, time. Never message text. Lead emails appear only as a hash.
    */
   function readStoredConsent() {
     try {
@@ -208,17 +209,37 @@
     consentBox.checked = widget.consentToStore;
     consentBox.addEventListener('change', onConsentChange);
     const consentText = document.createElement('span');
-    // Keep the numbers in sync with config['retention'] (conversation_days, audit_days).
+    // Keep the numbers (90 and 30 days) in sync with config['retention']
+    // (conversation_days, audit_days) and the privacy table in DEPLOYMENT-HOSTINGER.md.
     consentText.textContent =
-      ' Save this conversation. Ticked: your messages and the replies are saved on our ' +
-      'server and deleted 90 days after your last message, so the chat can continue after ' +
-      'a reload. Unticking deletes the saved conversation. Unticked: your messages are not ' +
-      'saved and the chat is lost when you close the page. Either way, your messages are ' +
-      'sent to OpenAI to generate replies, and we keep a security log (IP address and time, ' +
-      'no message text) for 30 days.';
+      ' Save this conversation on our server. It is deleted 90 days after your last ' +
+      'message, or straight away if you untick this box.';
     consentLabel.appendChild(consentBox);
     consentLabel.appendChild(consentText);
     consentArea.appendChild(consentLabel);
+
+    const privacyDetails = document.createElement('details');
+    const privacySummary = document.createElement('summary');
+    privacySummary.textContent = 'What is recorded?';
+    privacyDetails.appendChild(privacySummary);
+    [
+      'If you tick the box: your messages and the replies are saved so the chat can ' +
+        'continue after a reload. If you do not: they are not saved, and the chat is ' +
+        'lost when you close the page.',
+      'Whether or not you tick it, we keep a security log for 30 days with your IP ' +
+        'address, a session identifier, the type of request, the length of your ' +
+        'message, whether you ticked the box, and the time. It does not contain the ' +
+        'text of your messages.',
+      'Your messages are sent to OpenAI to generate the replies.',
+      'If you send us your contact details so we can reply, your email address is kept ' +
+        'with your enquiry. The security log holds only a one-way hash of it, not the ' +
+        'address itself.',
+    ].forEach(function (text) {
+      const p = document.createElement('p');
+      p.textContent = text;
+      privacyDetails.appendChild(p);
+    });
+    consentArea.appendChild(privacyDetails);
 
     // Welcome message
     addSystemMessage('Hi! I\'m here to help you understand our services and get you started. What can I help with today?');

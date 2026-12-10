@@ -121,8 +121,9 @@ if (strpos($chat_content, 'CHAT_MAX_BODY = 49152') !== false &&
 // Test 9: Verify field validation
 echo "Test 9: API endpoints validate field lengths and types\n";
 $lead_content = file_get_contents(__DIR__ . '/../backend/api/capture-lead.php');
-if (strpos($lead_content, 'is_string') !== false &&
-    strpos($lead_content, 'strlen') !== false) {
+$validator_content = file_get_contents(__DIR__ . '/../backend/lib/LeadValidator.php');
+if (strpos($validator_content, 'is_string') !== false &&
+    strpos($validator_content, 'strlen') !== false) {
     echo "✓ capture-lead.php validates field types and lengths\n\n";
 } else {
     echo "✗ Field validation not properly implemented\n";

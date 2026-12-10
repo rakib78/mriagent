@@ -2,10 +2,15 @@
 /**
  * Retention.php
  *
- * Deletes expired stored conversations and audit-log rows. Triggered by
- * chat.php on any request, but runs at most once per hour (a timestamp
- * file in the rate-limit storage folder), so retention periods hold as
- * long as the site gets at least occasional traffic.
+ * Deletes expired stored conversations and audit-log rows.
+ *
+ * PRIMARY: a Hostinger cron job runs backend/tools/cleanup.php daily,
+ * independent of visitor traffic (setup: DEPLOYMENT-HOSTINGER.md,
+ * "Scheduled cleanup").
+ * FALLBACK: chat.php also calls run_if_due(), at most once per hour (a
+ * timestamp file in the rate-limit storage folder), so cleanup still
+ * happens if the cron job is misconfigured or stops - but only while the
+ * site is receiving chat traffic.
  *
  * Periods (config['retention']): conversation_days (default 90, counted
  * from the last message), audit_days (default 30). The widget's consent
@@ -56,10 +61,24 @@ class Retention {
             fclose($fh);
         }
 
-        $retention = $config['retention'] ?? [];
-        ConversationManager::cleanup_expired($pdo, $retention['conversation_days'] ?? 90);
-        AuditLog::cleanup_expired($pdo, $retention['audit_days'] ?? 30);
+        self::run_all($pdo, $config);
         return true;
+    }
+
+    /**
+     * Delete everything past its retention period, now, with no timer.
+     * Used by the cron script (backend/tools/cleanup.php), which is the
+     * primary mechanism, and by run_if_due() above as a fallback.
+     *
+     * @return array ['conversations' => int|false, 'audit_logs' => int|false]
+     *               rows deleted per table, or false if that delete failed
+     */
+    public static function run_all($pdo, $config) {
+        $retention = $config['retention'] ?? [];
+        return [
+            'conversations' => ConversationManager::cleanup_expired($pdo, $retention['conversation_days'] ?? 90),
+            'audit_logs' => AuditLog::cleanup_expired($pdo, $retention['audit_days'] ?? 30),
+        ];
     }
 }
 ?>

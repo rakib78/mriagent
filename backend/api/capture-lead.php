@@ -24,6 +24,7 @@ require(__DIR__ . '/../lib/Config.php');
 require(__DIR__ . '/../lib/Cors.php');
 require(__DIR__ . '/../lib/RateLimiter.php');
 require(__DIR__ . '/../lib/LeadStore.php');
+require(__DIR__ . '/../lib/LeadValidator.php');
 require(__DIR__ . '/../lib/AuditLog.php');
 require(__DIR__ . '/../lib/EmailNotifier.php');
 
@@ -76,35 +77,19 @@ if (!empty($data['website_hp'])) {
     exit;
 }
 
-// Validate and sanitize input
-$name = trim($data['name'] ?? '');
-$email = trim($data['email'] ?? '');
-$company = trim($data['company'] ?? '');
-$problem = trim($data['problem'] ?? '');
-$consent = (bool)($data['consent'] ?? false);
-
-$errors = [];
-
-// Type checks
-if (!is_string($name)) $errors[] = 'Name must be text';
-if (!is_string($email)) $errors[] = 'Email must be text';
-if (!is_string($company)) $errors[] = 'Company must be text';
-if (!is_string($problem)) $errors[] = 'Problem must be text';
-
-// Field length validation
-if (empty($name)) $errors[] = 'Name is required';
-if (strlen($name) > 200) $errors[] = 'Name is too long (max 200 chars)';
-if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = 'Valid email is required';
-if (strlen($email) > 255) $errors[] = 'Email is too long';
-if (strlen($company) > 500) $errors[] = 'Company is too long (max 500 chars)';
-if (strlen($problem) > 2000) $errors[] = 'Problem description is too long (max 2000 chars)';
-if (!$consent) $errors[] = 'Consent is required';
-
-if (!empty($errors)) {
+// Validate input. Types are checked before trim(), and consent must be the
+// JSON boolean true (see LeadValidator.php). Invalid input is HTTP 422.
+$validated = LeadValidator::validate($data);
+if (!empty($validated['errors'])) {
     http_response_code(422);
-    echo json_encode(['success' => false, 'error' => implode(' ', $errors)]);
+    echo json_encode(['success' => false, 'error' => implode('. ', $validated['errors'])]);
     exit;
 }
+$name = $validated['lead']['name'];
+$email = $validated['lead']['email'];
+$company = $validated['lead']['company'];
+$problem = $validated['lead']['problem'];
+$consent = $validated['consent']; // always true here
 
 // Rate limit
 $limiter = new RateLimiter($config['rate_limit']);

@@ -22,6 +22,7 @@ require __DIR__ . '/../backend/lib/KnowledgeLoader.php';
 require __DIR__ . '/../backend/lib/RateLimiter.php';
 require __DIR__ . '/../backend/lib/AuditLog.php';
 require __DIR__ . '/../backend/lib/Retention.php';
+require __DIR__ . '/../backend/lib/LeadValidator.php';
 
 $results = ['PASSED' => 0, 'FAILED' => 0, 'NOT RUN' => 0];
 
@@ -198,6 +199,95 @@ if (!extension_loaded('pdo_sqlite')) {
     check('retention runs at most once an hour', $first === true && $second === false && $after_skip === 1
         && $third === true && row_count($pdo, 'audit_logs') === 0);
 }
+
+echo "\n== Lead form validation (LeadValidator, used by capture-lead.php) ==\n";
+$good = ['name' => ' Alex ', 'email' => 'alex@example.com', 'company' => 'Acme', 'problem' => 'Need help'];
+$ok = LeadValidator::validate($good + ['consent' => true]);
+check('consent: boolean true accepted', $ok['errors'] === [] && $ok['consent'] === true);
+check('valid lead is trimmed and returned', $ok['lead']['name'] === 'Alex' && $ok['lead']['email'] === 'alex@example.com');
+foreach ([
+    'boolean false' => false,
+    'string "true"' => 'true',
+    'string "false"' => 'false',
+    'number 1' => 1,
+    'string "1"' => '1',
+    'array' => [true],
+    'null' => null,
+] as $label => $value) {
+    $r = LeadValidator::validate($good + ['consent' => $value]);
+    check("consent: $label rejected", $r['consent'] === false && in_array('Consent is required', $r['errors'], true));
+}
+$r = LeadValidator::validate($good);
+check('consent: missing field rejected', $r['consent'] === false && in_array('Consent is required', $r['errors'], true));
+
+foreach (['name', 'email', 'company', 'problem'] as $field) {
+    foreach (['array' => ['x'], 'object' => ['a' => 1], 'number' => 12345, 'boolean' => true] as $label => $value) {
+        $threw = false;
+        $r = null;
+        try {
+            $r = LeadValidator::validate([$field => $value, 'consent' => true] + $good);
+        } catch (Throwable $e) {
+            $threw = true;
+        }
+        check("$field as $label: rejected with an error, no exception",
+            !$threw && $r !== null && count(array_filter($r['errors'], fn($m) => strpos($m, 'must be text') !== false)) === 1);
+    }
+}
+$r = LeadValidator::validate(['name' => 'A', 'email' => 'a@example.com', 'company' => null, 'problem' => null, 'consent' => true]);
+check('null optional fields treated as empty', $r['errors'] === [] && $r['lead']['company'] === '');
+$r = LeadValidator::validate(['name' => '', 'email' => 'not-an-email', 'consent' => true]);
+check('missing name and bad email reported', in_array('Name is required', $r['errors'], true) && in_array('Valid email is required', $r['errors'], true));
+$r = LeadValidator::validate(['name' => str_repeat('a', 201), 'email' => 'a@example.com', 'problem' => str_repeat('p', 2001), 'consent' => true]);
+check('over-long name and problem rejected', count($r['errors']) === 2);
+
+echo "\n== Scheduled cleanup (Retention::run_all and tools/cleanup.php) ==\n";
+if (!extension_loaded('pdo_sqlite')) {
+    not_run('Retention::run_all deletes expired rows (SQLite)', 'pdo_sqlite extension not loaded');
+} else {
+    $pdo = sqlite_db();
+    $old = new ConversationManager($pdo, ConversationManager::new_conversation_id());
+    $old->add_message('user', 'old');
+    $pdo->exec("UPDATE conversations SET last_message_at = '2000-01-01 00:00:00'");
+    (new ConversationManager($pdo, ConversationManager::new_conversation_id()))->add_message('user', 'new');
+    $pdo->exec("INSERT INTO audit_logs (action, created_at) VALUES ('old', '2000-01-01 00:00:00')");
+    (new AuditLog($pdo))->log('chat_message', ['message_length' => 5]);
+    $res = Retention::run_all($pdo, ['retention' => ['conversation_days' => 90, 'audit_days' => 30]]);
+    check('run_all deletes only expired conversations and audit rows, with no timer',
+        $res === ['conversations' => 1, 'audit_logs' => 1]
+        && row_count($pdo, 'conversations') === 1 && row_count($pdo, 'audit_logs') === 1);
+    $res2 = Retention::run_all($pdo, ['retention' => ['conversation_days' => 90, 'audit_days' => 30]]);
+    check('run_all can run again immediately (not limited to once an hour)', $res2 === ['conversations' => 0, 'audit_logs' => 0]);
+}
+
+if (!function_exists('proc_open')) {
+    not_run('cleanup.php failure exit codes', 'proc_open disabled');
+} else {
+    $run_cleanup = function (array $env_extra) {
+        $env = array_merge(getenv(), $env_extra);
+        $p = proc_open([PHP_BINARY, '-n', __DIR__ . '/../backend/tools/cleanup.php'],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+        $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        fclose($pipes[1]); fclose($pipes[2]);
+        return [proc_close($p), $out];
+    };
+    [$code, $out] = $run_cleanup(['MRI_CONFIG_PATH' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mri-does-not-exist.php']);
+    // (The path may appear in this CLI output: error_log goes to the administrator's own
+    // terminal/cron email, which is where they need it. Credentials must never appear.)
+    check('cleanup.php: missing config -> exit 1 with a clear message', $code === 1 && strpos($out, 'configuration error') !== false);
+
+    $cfg = tmpdir('mri-cleanup-cfg-') . DIRECTORY_SEPARATOR . 'secrets.php';
+    file_put_contents($cfg, '<?php return ' . var_export([
+        'openai' => ['api_key' => 'sk-placeholder', 'model' => 'm'],
+        'mysql' => ['host' => '127.0.0.1', 'port' => 1, 'database' => 'none', 'username' => 'none', 'password' => 'placeholder-pw'],
+        'email' => ['enabled' => false, 'from' => 'a@example.com', 'to' => 'b@example.com'],
+        'rate_limit' => [], 'widget' => ['enabled' => true], 'voice' => ['enabled' => false],
+        'cors' => ['allowed_origins' => []], 'knowledge' => ['dir' => sys_get_temp_dir()],
+    ], true) . ';');
+    [$code, $out] = $run_cleanup(['MRI_CONFIG_PATH' => $cfg]);
+    check('cleanup.php: database unreachable -> exit 1, no credentials in output',
+        $code === 1 && strpos($out, 'database connection failed') !== false && strpos($out, 'placeholder-pw') === false);
+}
+not_run('cleanup.php success run against MySQL', 'needs MySQL; run on Hostinger (see "Scheduled cleanup" in DEPLOYMENT-HOSTINGER.md)');
 
 echo "\n== Knowledge loading ==\n";
 $real_knowledge = realpath(__DIR__ . '/../knowledge');

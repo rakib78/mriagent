@@ -57,7 +57,10 @@ test("chat.php treats only JSON true as consent", strpos($chat_content, "=== tru
 
 $lead_content = file_get_contents(__DIR__ . '/../backend/api/capture-lead.php');
 test("capture-lead.php has request size limit", strpos($lead_content, '10000') !== false);
-test("capture-lead.php validates field types", strpos($lead_content, 'is_string') !== false);
+$validator_content = file_get_contents(__DIR__ . '/../backend/lib/LeadValidator.php');
+test("capture-lead.php validates through LeadValidator", strpos($lead_content, 'LeadValidator::validate') !== false);
+test("capture-lead.php no longer casts consent with (bool)", strpos($lead_content, '(bool)') === false);
+test("LeadValidator requires consent === true", strpos($validator_content, "['consent'] ?? false) === true") !== false);
 test("capture-lead.php validates field lengths", strpos($lead_content, 'strlen') !== false);
 test("capture-lead.php calls EmailNotifier", strpos($lead_content, 'notify_lead') !== false);
 
@@ -112,7 +115,7 @@ test("chat.php rejects non-array (invalid) JSON", (bool)preg_match('/if\s*\(!is_
 test("chat.php rejects non-string message type", strpos($chat_content, '!is_string($message)') !== false);
 test("capture-lead.php rejects request body over 10000 bytes before JSON decode", (bool)preg_match('/strlen\(\$raw\)\s*>\s*10000/', $lead_content));
 test("capture-lead.php rejects non-array (invalid) JSON", (bool)preg_match('/if\s*\(!is_array\(\$data\)\)/', $lead_content));
-test("capture-lead.php rejects non-string field types (name/email/company/problem)", substr_count($lead_content, 'is_string($') >= 4);
+test("LeadValidator checks is_string before trim() for all four fields", strpos($validator_content, '!is_string($value)') !== false && strpos($validator_content, 'trim($value)') > strpos($validator_content, '!is_string($value)'));
 
 // Test: email header injection prevention
 echo "\nEMAIL HEADER INJECTION PREVENTION\n──────────────────────────────────\n";
@@ -164,6 +167,17 @@ echo "\nSTAGING EMAIL SAFETY GATE\n───────────────
 test("capture-lead.php gates EmailNotifier calls behind config['email']['enabled']", (bool)preg_match("/email.\]\[.enabled.\]\s*\?\?\s*false\)\s*\{/", $lead_content));
 test("example-secrets.php defaults email.enabled to false (staging-safe default)", (bool)preg_match("/'enabled'\s*=>\s*false.*staging/si", (string)@file_get_contents(__DIR__ . '/../backend/config/example-secrets.php')));
 test("example-secrets.php no longer defines an unused 'smtp' config array", !preg_match("/'smtp'\s*=>\s*\[/", (string)@file_get_contents(__DIR__ . '/../backend/config/example-secrets.php')), "A comment explaining mail() vs SMTP is expected and fine - only an actual 'smtp' => [...] array would be the bug");
+
+// Test: scheduled cleanup and visitor-facing metadata wording
+echo "\nSCHEDULED CLEANUP & PRIVACY WORDING\n────────────────────────────────────\n";
+$cleanup_content = (string)@file_get_contents(__DIR__ . '/../backend/tools/cleanup.php');
+test("cleanup.php refuses non-CLI requests", (bool)preg_match("/PHP_SAPI\s*!==\s*'cli'/", $cleanup_content));
+test("cleanup.php does not touch leads", stripos($cleanup_content, 'leads') === false || strpos($cleanup_content, 'does NOT touch leads') !== false);
+test("tools/.htaccess denies direct access", strpos((string)@file_get_contents(__DIR__ . '/../backend/tools/.htaccess'), 'Require all denied') !== false);
+foreach (['IP address', 'session identifier', 'type of request', 'length of your', 'whether you ticked', 'does not contain the', 'one-way hash'] as $phrase) {
+    test("widget privacy text mentions: $phrase", strpos($widget_content, $phrase) !== false);
+}
+test("widget no longer claims the log holds only 'IP address and time'", strpos($widget_content, 'IP address and time') === false);
 
 // Test 3: Knowledge facts validation
 echo "\nKNOWLEDGE VALIDATION\n────────────────────\n";

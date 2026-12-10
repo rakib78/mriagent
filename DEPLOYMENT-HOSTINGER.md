@@ -40,7 +40,10 @@ public_html/staging/
     │   ├── .htaccess
     │   ├── Config.php  Cors.php  ChatService.php  ConversationManager.php
     │   ├── KnowledgeLoader.php  OpenAIClient.php  RateLimiter.php
-    │   └── LeadStore.php  EmailNotifier.php  AuditLog.php
+    │   └── LeadStore.php  LeadValidator.php  EmailNotifier.php  AuditLog.php  Retention.php
+    ├── tools/               ← from backend/tools/ (cron only; includes .htaccess: deny all)
+    │   ├── .htaccess
+    │   └── cleanup.php        scheduled retention cleanup (see "Scheduled cleanup")
     └── config/              ← from backend/config/ (includes .htaccess: deny all)
         ├── .htaccess
         └── config-path.php    a path string only, no secrets (section 3)
@@ -191,6 +194,8 @@ version in hPanel if the migration fails on that one column.
    `lib/` and upload this repo's `backend/lib/*.php` **and**
    `backend/lib/.htaccess`. File Manager hides dot-files by default —
    enable "Show hidden files" to confirm `.htaccess` arrived.
+5b. Inside `ai-consultant/` (next to `api/`), create `tools/` and upload
+   `backend/tools/cleanup.php` **and** `backend/tools/.htaccess`.
 6. Inside `ai-consultant/` (next to `api/`), create `config/` and upload
    `backend/config/config-path.php` and `backend/config/.htaccess`. Do not
    upload `example-secrets.php` into the web root.
@@ -209,6 +214,7 @@ version in hPanel if the migration fails on that one column.
     ```bash
     curl -s -o /dev/null -w "%{http_code}\n" https://staging.mrakibulislam.com/ai-consultant/lib/Config.php
     curl -s -o /dev/null -w "%{http_code}\n" https://staging.mrakibulislam.com/ai-consultant/config/config-path.php
+    curl -s -o /dev/null -w "%{http_code}\n" https://staging.mrakibulislam.com/ai-consultant/tools/cleanup.php
     ```
     (Even without `.htaccess` these files print nothing when requested —
     they only define classes or return a value — but the deny rule keeps
@@ -408,18 +414,19 @@ this guide.
 
 ## 16. Testing
 
-**Already run locally (2026-11-29)** with the official PHP 8.3.37 Windows
+**Already run locally (latest run 2026-12-11)** with the official PHP 8.3.37 Windows
 build (same version as staging; zip SHA-256 checked against windows.php.net):
 
 | Check | Result |
 |---|---|
-| `php -l` on all 21 PHP files in `backend/` and `tests/` | 0 syntax errors |
-| `tests/unit-tests.php` | 44 PASSED, 0 FAILED, 1 NOT RUN (unreadable-file test needs Linux) |
+| `php -l` on all 23 PHP files in `backend/` and `tests/` | 0 syntax errors |
+| `tests/unit-tests.php` | 77 PASSED, 0 FAILED, 2 NOT RUN (unreadable-file test needs Linux; `cleanup.php` success run needs MySQL) |
+| Lead-consent regression tests validity | Against a scratch copy with the old `(bool)` cast and no type check, 21 of them fail; against the real code they pass |
 | Locking test validity | With `flock()` removed in a scratch copy, 40 of 40 concurrent requests got through (limit 10); with it, exactly 10 |
-| `tests/test-executable.php` | 81 passed, 0 failed (one check fixed: it looked for wording the email never used) |
+| `tests/test-executable.php` | 94 passed, 0 failed |
 | `tests/test-conversation.php` | all passed |
 | `node --check ai-consultant/widget.js` | OK |
-| Endpoints via PHP's built-in server, placeholder config, no database | 405 for GET; staging origin allowed, other origins get no CORS header; 413 for 50 KB; 400 bad JSON; 422 wrong types; voice-token 403; lead without consent 422; generic 500 when DB down; health `degraded`; IP limit returned 429 after 5 cookieless requests |
+| Endpoints via PHP's built-in server, placeholder config, no database | 405 for GET; staging origin allowed, other origins get no CORS header; 413 for 50 KB; 400 bad JSON; 422 wrong types; voice-token 403; lead with consent `"false"`, `"true"`, `1` or `false` -> 422 and with array/object/number fields -> 422 (no TypeError); consent `true` passes validation; `tools/cleanup.php` over the web -> 404; generic 500 when DB down; health `degraded`; IP limit returned 429 after 5 cookieless requests |
 
 Not covered locally: anything needing MySQL, OpenAI or the Hostinger
 server (see "Only on Hostinger" below).
@@ -459,8 +466,9 @@ computer with PHP 8.3 CLI; nothing in these tests needs Hostinger.
 
 **Only on Hostinger (live, after upload):** section 11 (health), section 12
 (widget, consent, multi-turn, pricing, timelines, leads), section 13
-(security, CORS, rate limit over HTTP), and the `.htaccess` 403 check in
-section 5 step 10.
+(security, CORS, rate limit over HTTP), the `.htaccess` 403 check in
+section 5 step 10, and the cron cleanup proof in "Scheduled cleanup"
+(needs the staging MySQL database).
 
 ## Privacy and consent — what is stored, when, for how long
 
@@ -471,21 +479,67 @@ section 5 step 10.
 | Chat without consent | Never stored. The page keeps the conversation in browser memory and sends the last 10 turns with each message; the server uses them for that one reply and discards them | — | Lost when the page closes |
 | Consent choice | When ticked | Browser `sessionStorage` (this tab only) | Until the tab closes |
 | Conversation link | When consent is given | PHP session (server-side session file, keyed by the session cookie) | PHP session lifetime |
-| Audit log: action, message length, consent flag, IP address, PHP session id, time (no message text; lead emails only as a SHA-256 hash) | Every chat request and lead submission, consent or not | `audit_logs` | Deleted after 30 days (`retention.audit_days`) |
+| Audit log, per request: **IP address, PHP session identifier, action (e.g. chat or lead), message length, consent status, time**. Never message text. A lead's email appears only as a SHA-256 hash (the lead itself, with the plain email, is in `leads`) | Every chat request and lead submission, consent or not | `audit_logs` | Deleted after 30 days (`retention.audit_days`) |
 | Rate-limit counters: hashed IP + timestamps | Every chat/lead request | `rate_limit.storage_dir` files | Overwritten; entries older than 60 s ignored and dropped on the next write |
 | Leads (name, email, company, problem) | Only when the visitor submits the lead form with its consent box | `leads` | `retention.lead_months` (12) — cleanup function exists but is not scheduled yet |
 | Messages sent to OpenAI | Every chat request (message + up to 10 prior turns + system prompt) | OpenAI API | Per OpenAI's API data policy, outside this app's control |
 
-**How retention runs:** `Retention::run_if_due()` (in `chat.php`) deletes
-expired conversations and audit rows at most once an hour, on the first
-chat request after the hour is up. If the site gets no chat traffic,
-nothing runs, so rows can outlive their period on a completely quiet
-site. Lead retention (`retention.lead_months`) is **not** scheduled yet.
+**How retention runs:** primarily by the daily cron job below, which
+doesn't depend on visitors. As a fallback, `chat.php` also runs the same
+cleanup at most once an hour while chats are happening, so a stopped or
+misconfigured cron job is partly covered — but not on a site with no chat
+traffic. Lead retention (`retention.lead_months`) is **not** scheduled
+yet; the cron script deliberately does not touch leads.
 
-**Visitor-facing text:** the consent checkbox text in `widget.js` states
-"90 days" and "30 days". If you change `retention.conversation_days` or
-`retention.audit_days`, change that text too. Your site's privacy policy
-should say the same things; that page is outside this repo.
+**Visitor-facing text:** the consent box and its "What is recorded?"
+section in `widget.js` state "90 days" and "30 days" and list the audit
+log fields. If you change `retention.conversation_days`,
+`retention.audit_days`, or what the audit log records, change that text
+too. Your site's privacy policy should say the same things; that page is
+outside this repo.
+
+## Scheduled cleanup (cron)
+
+`tools/cleanup.php` deletes conversations older than
+`retention.conversation_days` (90) and audit-log rows older than
+`retention.audit_days` (30). It only runs from the PHP command line (a
+web request gets a bare 404), prints one line of counts and no personal
+data, and exits 1 if configuration, the database or a delete failed.
+
+**Values you must get from Hostinger** (nothing here is guessed):
+- the absolute path of `cleanup.php`:
+  `/home/<ACCOUNT>/domains/<DOMAIN-FOLDER>/public_html/staging/ai-consultant/tools/cleanup.php`
+  (`<ACCOUNT>` and `<DOMAIN-FOLDER>` as in section 3 / File Manager's path bar)
+- the PHP command the cron form expects. In hPanel → Advanced → Cron
+  Jobs, if there is a "PHP" job type, choose it, select PHP 8.3, and enter
+  the script path. If only a custom command is offered, use the PHP
+  binary Hostinger shows in that form's example (over SSH, `which php`
+  prints one), e.g. `<PHP-BINARY> <script path>`.
+
+**Setup:**
+1. hPanel → Advanced → Cron Jobs → create a job running `cleanup.php`
+   (above) **once a day** (e.g. 03:15 — minute 15, hour 3, every day).
+   Enable the option to email the output if hPanel offers it.
+2. Prove it works before relying on it (staging database only). In
+   phpMyAdmin run:
+   ```sql
+   INSERT INTO audit_logs (action, created_at) VALUES ('cleanup-test', '2000-01-01 00:00:00');
+   ```
+   Run the job once (hPanel "Run now" if available, or set the schedule to
+   the next minute, then put it back to daily). Then:
+   ```sql
+   SELECT COUNT(*) FROM audit_logs WHERE action = 'cleanup-test';   -- expect 0
+   ```
+   The job output should read `cleanup ok: conversations deleted=…, audit_logs deleted=…`.
+   If you have SSH, `php <script path>` does the same and shows errors
+   directly (expect `cleanup ok`, exit code 0).
+3. If the row survives, check `error_log` for `cleanup.php config error`
+   or `MySQL error`. Common causes: the cron PHP version lacks `pdo_mysql`,
+   or the secrets file isn't readable by the cron user.
+
+Verify the web guard too: `curl -s -o /dev/null -w "%{http_code}\n"
+https://staging.mrakibulislam.com/ai-consultant/tools/cleanup.php` must
+print 403 (the `.htaccess`) or 404 — never 200 with cleanup output.
 
 ## 18. Rate limiting on shared hosting
 

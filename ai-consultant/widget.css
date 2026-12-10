@@ -411,3 +411,13 @@
   margin-top: 2px;
   flex-shrink: 0;
 }
+.mri-consent details {
+  margin-top: 4px;
+}
+.mri-consent summary {
+  cursor: pointer;
+  text-decoration: underline;
+}
+.mri-consent details p {
+  margin: 4px 0 0;
+}
