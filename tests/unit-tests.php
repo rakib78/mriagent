@@ -410,8 +410,9 @@ $bp->setAccessible(true);
 $body = $bp->invoke($oc, [['role' => 'user', 'content' => 'hi']]);
 check('openai payload: uses max_completion_tokens with the configured value', ($body['max_completion_tokens'] ?? null) === 321);
 check('openai payload: deprecated max_tokens is not sent', !array_key_exists('max_tokens', $body));
-check('openai payload: model, temperature and messages kept',
-    $body['model'] === 'gpt-4o-mini' && $body['temperature'] === 0.5
+check('openai payload: temperature is not sent (models only accept the default)', !array_key_exists('temperature', $body));
+check('openai payload: model and messages kept',
+    $body['model'] === 'gpt-4o-mini'
     && $body['messages'][0] === ['role' => 'system', 'content' => 'sys']
     && $body['messages'][1] === ['role' => 'user', 'content' => 'hi']);
 

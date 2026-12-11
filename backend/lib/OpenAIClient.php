@@ -58,15 +58,18 @@ class OpenAIClient {
     }
 
     /**
-     * Request body for the Chat Completions API. Uses max_completion_tokens:
-     * current models reject the older max_tokens parameter with HTTP 400
-     * "unsupported_parameter" (the config key stays openai.max_tokens).
+     * Request body for the Chat Completions API.
+     * - Uses max_completion_tokens: current models reject the older
+     *   max_tokens parameter with HTTP 400 "unsupported_parameter" (the config
+     *   key stays openai.max_tokens).
+     * - Does not send temperature: those models only accept their default and
+     *   answer a custom value with HTTP 400 "unsupported_value". The
+     *   openai.temperature config key is accepted but ignored.
      */
     private function build_payload($messages) {
         return [
             'model' => $this->model,
             'max_completion_tokens' => $this->max_tokens,
-            'temperature' => $this->temperature,
             'messages' => array_merge(
                 [['role' => 'system', 'content' => $this->system_prompt]],
                 $messages
