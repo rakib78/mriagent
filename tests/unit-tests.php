@@ -403,6 +403,18 @@ if (!function_exists('proc_open')) {
         $total === $ip_limit, "allowed=$total, expected exactly $ip_limit");
 }
 
+// ── OpenAIClient request body ────────────────────────────────────────────
+$oc = new OpenAIClient(['openai' => ['api_key' => 'k', 'model' => 'gpt-4o-mini', 'max_tokens' => 321, 'temperature' => 0.5]], 'sys');
+$bp = new ReflectionMethod($oc, 'build_payload');
+$bp->setAccessible(true);
+$body = $bp->invoke($oc, [['role' => 'user', 'content' => 'hi']]);
+check('openai payload: uses max_completion_tokens with the configured value', ($body['max_completion_tokens'] ?? null) === 321);
+check('openai payload: deprecated max_tokens is not sent', !array_key_exists('max_tokens', $body));
+check('openai payload: model, temperature and messages kept',
+    $body['model'] === 'gpt-4o-mini' && $body['temperature'] === 0.5
+    && $body['messages'][0] === ['role' => 'system', 'content' => 'sys']
+    && $body['messages'][1] === ['role' => 'user', 'content' => 'hi']);
+
 // ── OpenAIClient upstream-failure logging (no secrets, no content) ───────
 check('openai log: status parsed from header line', OpenAIClient::status_from_headers(['HTTP/1.1 401 Unauthorized']) === 401);
 check('openai log: HTTP/2 status line parsed', OpenAIClient::status_from_headers(['HTTP/2 429']) === 429);

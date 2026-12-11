@@ -43,15 +43,7 @@ class OpenAIClient {
             ['role' => 'user', 'content' => $message],
         ]);
 
-        $payload = [
-            'model' => $this->model,
-            'max_tokens' => $this->max_tokens,
-            'temperature' => $this->temperature,
-            'messages' => array_merge(
-                [['role' => 'system', 'content' => $this->system_prompt]],
-                $messages
-            ),
-        ];
+        $payload = $this->build_payload($messages);
 
         $response = $this->call_api('https://api.openai.com/v1/chat/completions', $payload);
 
@@ -66,6 +58,23 @@ class OpenAIClient {
     }
 
     /**
+     * Request body for the Chat Completions API. Uses max_completion_tokens:
+     * current models reject the older max_tokens parameter with HTTP 400
+     * "unsupported_parameter" (the config key stays openai.max_tokens).
+     */
+    private function build_payload($messages) {
+        return [
+            'model' => $this->model,
+            'max_completion_tokens' => $this->max_tokens,
+            'temperature' => $this->temperature,
+            'messages' => array_merge(
+                [['role' => 'system', 'content' => $this->system_prompt]],
+                $messages
+            ),
+        ];
+    }
+
+    /**
      * Chat: single message, no streaming for now.
      */
     public function chat($message) {
@@ -73,15 +82,9 @@ class OpenAIClient {
             return ['success' => false, 'error' => 'OpenAI not configured'];
         }
 
-        $payload = [
-            'model' => $this->model,
-            'max_tokens' => $this->max_tokens,
-            'temperature' => $this->temperature,
-            'messages' => [
-                ['role' => 'system', 'content' => $this->system_prompt],
-                ['role' => 'user', 'content' => $message],
-            ],
-        ];
+        $payload = $this->build_payload([
+            ['role' => 'user', 'content' => $message],
+        ]);
 
         $response = $this->call_api('https://api.openai.com/v1/chat/completions', $payload);
 
