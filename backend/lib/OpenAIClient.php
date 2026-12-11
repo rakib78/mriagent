@@ -128,13 +128,53 @@ class OpenAIClient {
 
         try {
             $response = @file_get_contents($url, false, $ctx);
+            // $http_response_header is populated by the http wrapper above.
+            $headers = isset($http_response_header) ? $http_response_header : [];
             if ($response === false) {
+                error_log(self::describe_upstream_failure(self::status_from_headers($headers), null));
                 return null;
             }
-            return json_decode($response, true);
+            $decoded = json_decode($response, true);
+            $status = self::status_from_headers($headers);
+            if ($status !== 200 || !is_array($decoded)) {
+                error_log(self::describe_upstream_failure($status, $decoded));
+            }
+            return $decoded;
         } catch (Exception $e) {
+            error_log("OpenAIClient: exception during upstream request");
             return null;
         }
+    }
+
+    /** HTTP status from the first response line, or null if unavailable. */
+    public static function status_from_headers($headers) {
+        if (is_array($headers) && isset($headers[0]) && is_string($headers[0])
+            && preg_match('#^HTTP/\S+\s+(\d{3})#', $headers[0], $m)) {
+            return (int)$m[1];
+        }
+        return null;
+    }
+
+    /**
+     * One safe log line for a failed upstream call. Only the HTTP status and
+     * OpenAI's error type/code are included, each restricted to a short
+     * [A-Za-z0-9_.-] token. Never the key, request, reply or the error
+     * message (OpenAI's 401 message can echo part of the key).
+     */
+    public static function describe_upstream_failure($status, $decoded) {
+        $token = function ($v) {
+            return (is_string($v) && preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $v)) ? $v : 'n/a';
+        };
+        $type = 'n/a';
+        $code = 'n/a';
+        if (is_array($decoded) && isset($decoded['error']) && is_array($decoded['error'])) {
+            $type = $token($decoded['error']['type'] ?? null);
+            $code = $token($decoded['error']['code'] ?? null);
+        }
+        if ($status === null) {
+            return "OpenAIClient: no HTTP response from upstream (network/TLS/DNS or allow_url_fopen); type=$type code=$code";
+        }
+        return "OpenAIClient: upstream HTTP $status; type=$type code=$code";
     }
 }
 ?>

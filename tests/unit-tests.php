@@ -23,6 +23,7 @@ require __DIR__ . '/../backend/lib/RateLimiter.php';
 require __DIR__ . '/../backend/lib/AuditLog.php';
 require __DIR__ . '/../backend/lib/Retention.php';
 require __DIR__ . '/../backend/lib/LeadValidator.php';
+require __DIR__ . '/../backend/lib/OpenAIClient.php';
 
 $results = ['PASSED' => 0, 'FAILED' => 0, 'NOT RUN' => 0];
 
@@ -401,6 +402,23 @@ if (!function_exists('proc_open')) {
     check("file locking under concurrent requests ($workers processes x $attempts, IP limit $ip_limit)",
         $total === $ip_limit, "allowed=$total, expected exactly $ip_limit");
 }
+
+// ── OpenAIClient upstream-failure logging (no secrets, no content) ───────
+check('openai log: status parsed from header line', OpenAIClient::status_from_headers(['HTTP/1.1 401 Unauthorized']) === 401);
+check('openai log: HTTP/2 status line parsed', OpenAIClient::status_from_headers(['HTTP/2 429']) === 429);
+check('openai log: missing headers give null', OpenAIClient::status_from_headers([]) === null && OpenAIClient::status_from_headers(null) === null);
+$fake_key = 'sk-proj-ABCDEF1234567890SECRETKEYVALUE';
+$line401 = OpenAIClient::describe_upstream_failure(401, ['error' => [
+    'message' => "Incorrect API key provided: $fake_key. You can find your API key at ...",
+    'type' => 'invalid_request_error',
+    'code' => 'invalid_api_key',
+]]);
+check('openai log: 401 line has status, type and code', $line401 === 'OpenAIClient: upstream HTTP 401; type=invalid_request_error code=invalid_api_key', $line401);
+check('openai log: error message (which can echo the key) is never logged', strpos($line401, 'SECRETKEY') === false && stripos($line401, 'Incorrect') === false);
+$lineodd = OpenAIClient::describe_upstream_failure(500, ['error' => ['type' => "bad type with spaces and sk-secret", 'code' => str_repeat('a', 200)]]);
+check('openai log: non-token type/code are replaced, not logged', $lineodd === 'OpenAIClient: upstream HTTP 500; type=n/a code=n/a', $lineodd);
+check('openai log: non-JSON body gives n/a', OpenAIClient::describe_upstream_failure(502, null) === 'OpenAIClient: upstream HTTP 502; type=n/a code=n/a');
+check('openai log: no response is described as network failure', strpos(OpenAIClient::describe_upstream_failure(null, null), 'no HTTP response') !== false);
 
 echo "\n";
 foreach ($results as $k => $v) echo "$k: $v\n";
